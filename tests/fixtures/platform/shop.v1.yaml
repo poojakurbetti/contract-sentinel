@@ -1,0 +1,207 @@
+openapi: 3.0.3
+info:
+  title: Shop API
+  version: 1.0.0
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /products:
+    get:
+      operationId: listProducts
+      summary: List products
+      parameters:
+        - name: category
+          in: query
+          schema: {type: string, enum: [lamps, desks]}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        "200":
+          description: products
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Product"}
+    post:
+      operationId: createProduct
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewProduct"}
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Product"}
+        "400":
+          description: invalid
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /products/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer, example: 10}
+    get:
+      operationId: getProduct
+      summary: Fetch one product
+      responses:
+        "200":
+          description: the product
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Product"}
+        "404":
+          description: not found
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /products/search:
+    get:
+      operationId: searchProducts
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: matches
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Product"}
+  /pets/{id}:
+    get:
+      operationId: getPet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: a pet
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Pet"}
+  /animals/{id}:
+    get:
+      operationId: getAnimal
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: an animal (implicit discriminator values)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Lion"
+                  - $ref: "#/components/schemas/Tiger"
+                discriminator:
+                  propertyName: kind
+  /tree:
+    get:
+      operationId: getTree
+      responses:
+        "200":
+          description: a recursive tree
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Node"}
+components:
+  schemas:
+    Money:
+      type: number
+      minimum: 0
+    Product:
+      type: object
+      required: [id, name, price, currency]
+      properties:
+        id: {type: integer, readOnly: true}
+        name: {type: string, minLength: 1}
+        price: {$ref: "#/components/schemas/Money"}
+        currency: {type: string, enum: [EUR, USD]}
+        discount: {type: number, nullable: true}
+        tags:
+          type: array
+          items: {type: string}
+        createdAt: {type: string, format: date-time}
+        sku: {type: string, pattern: "^[A-Z]{3}-\\d{3}$", example: ABC-123}
+    NewProduct:
+      type: object
+      additionalProperties: false
+      required: [name, price, currency]
+      properties:
+        name: {type: string, minLength: 1}
+        price: {type: number, minimum: 0, exclusiveMinimum: true}
+        currency: {type: string, enum: [EUR, USD]}
+        tags:
+          type: array
+          items: {type: string}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Pet:
+      oneOf:
+        - $ref: "#/components/schemas/Cat"
+        - $ref: "#/components/schemas/Dog"
+      discriminator:
+        propertyName: petType
+        mapping:
+          cat: Cat
+          doggo: "#/components/schemas/Dog"
+    PetBase:
+      type: object
+      required: [petType, name]
+      properties:
+        petType: {type: string}
+        name: {type: string}
+    Cat:
+      allOf:
+        - $ref: "#/components/schemas/PetBase"
+        - type: object
+          required: [livesLeft]
+          properties:
+            livesLeft: {type: integer}
+    Dog:
+      allOf:
+        - $ref: "#/components/schemas/PetBase"
+        - type: object
+          required: [barks]
+          properties:
+            barks: {type: boolean}
+    Lion:
+      type: object
+      required: [kind, mane]
+      properties:
+        kind: {type: string}
+        mane: {type: boolean}
+    Tiger:
+      type: object
+      required: [kind, stripes]
+      properties:
+        kind: {type: string}
+        stripes: {type: integer}
+    Node:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        children:
+          type: array
+          items: {$ref: "#/components/schemas/Node"}

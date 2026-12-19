@@ -1,0 +1,12 @@
+.git
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+.contractsentinel
+dist
+build
+*.egg-info
+examples/polyglot/go-provider/go-provider

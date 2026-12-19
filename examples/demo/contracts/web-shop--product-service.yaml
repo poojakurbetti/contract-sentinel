@@ -1,0 +1,119 @@
+# The web-shop's contract with product-service.
+#
+# Written by the web-shop (consumer) team. It lists only what web-shop really
+# reads and sends, so product-service is free to change everything else.
+# Matcher reference: docs/contract-format.md
+contractsentinel: 1
+consumer: web-shop
+provider: product-service
+metadata:
+  owner: web-shop team
+  description: What the web-shop storefront and back office need from product-service.
+
+interactions:
+  - id: list-products-by-category
+    description: list the products in a category
+    given:
+      - state: products exist
+        params: {category: lighting}
+    request:
+      method: GET
+      path: /products
+      query:
+        category: lighting
+      headers:
+        Accept: application/json
+    response:
+      status: 200
+      headers:
+        Content-Type: application/json
+      body:
+        items:
+          # at least one item, and every item must look like this
+          $eachLike:
+            id: {$type: integer, $example: 10}
+            name: {$type: string, $example: Desk lamp}
+            price: {$type: number, $min: 0, $example: 24.99}
+            currency: {$enum: [EUR, USD, GBP], $example: EUR}
+        total: {$type: integer, $min: 0, $example: 1}
+
+  - id: get-product
+    description: fetch one product by id
+    given:
+      - state: product exists
+        params: {id: 10}
+    request:
+      method: GET
+      path: {$regex: "^/products/[0-9]+$", $example: /products/10}
+      headers:
+        Accept: application/json
+    response:
+      status: 200
+      headers:
+        Content-Type: application/json
+      body:
+        id: {$type: integer, $example: 10}
+        name: {$type: string, $minLength: 1, $example: Desk lamp}
+        price: {$type: number, $min: 0, $example: 24.99}
+        currency: {$enum: [EUR, USD, GBP], $example: EUR}
+        category: {$type: string, $example: lighting}
+        tags: {$eachLike: {$type: string, $example: home}, $minItems: 0}
+        # may be absent, and may be null when present
+        discount: {$type: number, $min: 0, $optional: true, $nullable: true}
+        # may be absent
+        description: {$type: string, $optional: true, $example: Adjustable LED desk lamp}
+        created_at: {$format: date-time, $example: "2026-01-15T09:30:00Z"}
+
+  - id: get-missing-product
+    description: fetch a product that does not exist
+    given:
+      - state: product does not exist
+        params: {id: 999}
+    request:
+      method: GET
+      path: /products/999
+      headers:
+        Accept: application/json
+    response:
+      status: 404
+      headers:
+        Content-Type: application/json
+      body:
+        error: {$type: string, $example: product 999 not found}
+
+  - id: create-product
+    description: create a product from the back office
+    request:
+      method: POST
+      path: /products
+      headers:
+        Content-Type: application/json
+        Accept: application/json
+      body:
+        name: {$type: string, $minLength: 1, $example: Reading lamp}
+        price: {$type: number, $min: 0, $example: 39.5}
+        currency: {$enum: [EUR, USD], $example: EUR}
+        category: {$type: string, $example: lighting}
+    response:
+      status: 201
+      headers:
+        Content-Type: application/json
+      body:
+        id: {$type: integer, $example: 42}
+        name: {$type: string, $example: Reading lamp}
+        price: {$type: number, $min: 0, $example: 39.5}
+        currency: {$enum: [EUR, USD, GBP], $example: EUR}
+        category: {$type: string, $example: lighting}
+
+messages:
+  - id: product-price-changed
+    description: a product's price changed
+    channel: product.price.changed
+    payload:
+      productId: {$type: integer, $example: 10}
+      oldPrice: {$type: number, $min: 0, $example: 24.99}
+      newPrice: {$type: number, $min: 0, $example: 19.99}
+      currency: {$enum: [EUR, USD, GBP], $example: EUR}
+      changedAt: {$format: date-time, $example: "2026-03-01T12:00:00Z"}
+    metadata:
+      contentType: application/json

@@ -1,0 +1,49 @@
+{
+  "consumer": {"name": "web-shop"},
+  "provider": {"name": "product-service"},
+  "interactions": [
+    {
+      "description": "a request for product 10",
+      "providerState": "product 10 exists",
+      "request": {
+        "method": "get",
+        "path": "/products/10",
+        "query": "fields=name&fields=price&lang=en",
+        "headers": {"Accept": "application/json"},
+        "matchingRules": {
+          "$.path": {"match": "regex", "regex": "^/products/\\d+$"},
+          "$.query.lang": {"match": "regex", "regex": "^[a-z]{2}$"},
+          "$.headers.Accept": {"match": "regex", "regex": "application/.*json"}
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "application/json; charset=utf-8"},
+        "body": {
+          "id": 10,
+          "name": "Desk lamp",
+          "price": 19.99,
+          "tags": ["light", "desk"],
+          "sku": "ABC-123",
+          "note": "free shipping today",
+          "meta": {"weight": 1.5, "colour": "black"},
+          "kind": "lamp",
+          "since": "2024-01-01"
+        },
+        "matchingRules": {
+          "$.body.id": {"match": "type"},
+          "$.body.name": {"match": "type"},
+          "$.body.price": {"match": "decimal"},
+          "$.body.tags": {"min": 1},
+          "$.body.sku": {"regex": "^[A-Z]{3}-\\d{3}$"},
+          "$.body.note": {"match": "include", "value": "shipping"},
+          "$.body.meta": {"match": "type"},
+          "$.body.since": {"match": "date", "date": "yyyy-MM-dd"},
+          "$.body.kind": {"match": "contentType", "value": "text/plain"},
+          "$.weird": {"match": "type"}
+        }
+      }
+    }
+  ],
+  "metadata": {"pactSpecification": {"version": "2.0.0"}}
+}

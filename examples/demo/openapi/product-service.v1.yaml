@@ -1,0 +1,144 @@
+openapi: 3.0.3
+info:
+  title: product-service
+  version: 1.0.0
+  description: >
+    Product catalogue used by the ContractSentinel demo. This document describes
+    product-service v1 exactly (see examples/demo/product_service.py).
+paths:
+  /products:
+    get:
+      operationId: listProducts
+      summary: List products, optionally filtered by category
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+          example: lighting
+      responses:
+        "200":
+          description: The matching products
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductList"
+    post:
+      operationId: createProduct
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewProduct"
+      responses:
+        "201":
+          description: The created product
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "422":
+          description: The product is invalid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /products/{id}:
+    get:
+      operationId: getProduct
+      summary: Fetch one product
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          example: 10
+      responses:
+        "200":
+          description: The product
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "404":
+          description: No product with this id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    Currency:
+      type: string
+      enum: [EUR, USD, GBP]
+    Product:
+      type: object
+      required: [id, name, price, currency, category, tags, discount, created_at, sku]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+          minLength: 1
+        price:
+          type: number
+          minimum: 0
+        currency:
+          $ref: "#/components/schemas/Currency"
+        category:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        discount:
+          type: number
+          minimum: 0
+          nullable: true
+        description:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        sku:
+          type: string
+          pattern: "^[A-Z]{2,8}-[0-9]{4}$"
+    ProductList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Product"
+        total:
+          type: integer
+          minimum: 0
+    NewProduct:
+      type: object
+      required: [name, price, currency, category]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        price:
+          type: number
+          minimum: 0
+        currency:
+          $ref: "#/components/schemas/Currency"
+        category:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        details:
+          type: array
+          items:
+            type: string

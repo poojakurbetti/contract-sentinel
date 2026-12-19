@@ -1,0 +1,129 @@
+# ContractSentinel in GitHub Actions: a consumer pipeline, a provider pipeline and the
+# can-i-deploy gate. See docs/ci.md for the explanation.
+#
+# Copy the job you need into .github/workflows/ in the consumer's or the provider's
+# repository. Both jobs talk to one shared broker:
+#   1. run it where both pipelines can reach it, e.g.
+#        docker run -d -p 9292:9292 -v cg-data:/data contractsentinel \
+#          broker serve --host 0.0.0.0 --db /data/broker.db --token "$TOKEN"
+#   2. add two repository secrets: CONTRACTSENTINEL_BROKER (its URL) and
+#      CONTRACTSENTINEL_BROKER_TOKEN (the token).
+# The CLI reads both environment variables, so no command below needs --broker or --token.
+#
+# Exit codes: 0 success, 1 a check failed (the step fails), 2 usage or input error.
+
+name: contracts
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CONTRACTSENTINEL_BROKER: ${{ secrets.CONTRACTSENTINEL_BROKER }}
+  CONTRACTSENTINEL_BROKER_TOKEN: ${{ secrets.CONTRACTSENTINEL_BROKER_TOKEN }}
+  VERSION: ${{ github.sha }}
+  BRANCH: ${{ github.head_ref || github.ref_name }}
+
+jobs:
+  # ---------------------------------------------------------------- consumer --
+  consumer:
+    name: web-shop (consumer)
+    runs-on: ubuntu-latest
+    env:
+      CONTRACT: contracts/web-shop--product-service.yaml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"
+
+      - name: Lint the contract
+        run: contractsentinel lint contracts/
+
+      - name: Consumer tests against the mock
+        # Works for any language: the mock starts, your test command runs with
+        # $CONTRACTSENTINEL_MOCK_URL set, and the step fails if a test fails, a call matches
+        # no interaction, or an interaction in the contract was never used.
+        run: contractsentinel mock "$CONTRACT" --port 0 --run "npm test"
+
+      - name: Publish the contract
+        run: contractsentinel publish "$CONTRACT" --version "$VERSION" --branch "$BRANCH"
+
+      - name: Can web-shop go to production?
+        if: github.ref == 'refs/heads/main'
+        run: contractsentinel can-i-deploy web-shop "$VERSION" --to production --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy
+        if: github.ref == 'refs/heads/main'
+        run: ./scripts/deploy.sh production          # your deployment
+
+      - name: Record the deployment
+        if: github.ref == 'refs/heads/main'
+        run: contractsentinel record-deployment web-shop "$VERSION" production
+
+  # ---------------------------------------------------------------- provider --
+  provider:
+    name: product-service (provider)
+    runs-on: ubuntu-latest
+    env:
+      BASE_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                               # the PR diff needs the base branch
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"
+
+      - name: Start the provider in test mode (with the state and message hooks)
+        run: |
+          ./scripts/start-test-server.sh &             # e.g. docker compose up -d, npm start, go run .
+          for _ in $(seq 60); do curl -fs "$BASE_URL/health" > /dev/null && break; sleep 1; done
+          contractsentinel doctor --base-url "$BASE_URL" --state-url "$BASE_URL/_contract/state" --broker "$CONTRACTSENTINEL_BROKER"
+
+      - name: Who would this API change break?
+        if: github.event_name == 'pull_request'
+        run: |
+          git show "origin/${{ github.base_ref }}:openapi.yaml" > /tmp/openapi.base.yaml
+          contractsentinel diff /tmp/openapi.base.yaml openapi.yaml --provider product-service \
+            --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify every consumer's contract
+        run: >
+          contractsentinel verify --provider product-service
+          --base-url "$BASE_URL"
+          --state-url "$BASE_URL/_contract/state"
+          --message-url "$BASE_URL/_contract/messages"
+          --provider-version "$VERSION" --branch "$BRANCH" --publish
+          --junit reports/contracts.xml
+
+      - name: The OpenAPI still describes the running service
+        run: contractsentinel openapi drift openapi.yaml --base-url "$BASE_URL" --junit reports/drift.xml
+
+      - name: Publish the OpenAPI (enables bi-directional checks)
+        run: contractsentinel publish-spec openapi.yaml --provider product-service --version "$VERSION" --branch "$BRANCH"
+
+      - name: Keep the JUnit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract-reports
+          path: reports/
+
+      - name: Can product-service go to production?
+        if: github.ref == 'refs/heads/main'
+        run: contractsentinel can-i-deploy product-service "$VERSION" --to production --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy
+        if: github.ref == 'refs/heads/main'
+        run: ./scripts/deploy.sh production
+
+      - name: Record the deployment
+        if: github.ref == 'refs/heads/main'
+        run: contractsentinel record-deployment product-service "$VERSION" production

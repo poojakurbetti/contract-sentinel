@@ -1,0 +1,445 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/poojakurbetti/contract-sentinel/schema/contract.schema.json",
+  "title": "ContractSentinel contract",
+  "description": "A consumer's contract with a provider. Plain YAML or JSON; see docs/contract-format.md.",
+  "type": "object",
+  "required": [
+    "consumer",
+    "provider"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contractsentinel": {
+      "const": 1,
+      "description": "Contract format version."
+    },
+    "consumer": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the consuming application."
+    },
+    "provider": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the providing application."
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Free-form information (owner, links). Not part of the content hash."
+    },
+    "interactions": {
+      "type": "array",
+      "items": {
+        "if": {
+          "type": "object",
+          "required": [
+            "$ref"
+          ]
+        },
+        "then": {
+          "$ref": "#/$defs/ref"
+        },
+        "else": {
+          "$ref": "#/$defs/interaction"
+        }
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "if": {
+          "type": "object",
+          "required": [
+            "$ref"
+          ]
+        },
+        "then": {
+          "$ref": "#/$defs/ref"
+        },
+        "else": {
+          "$ref": "#/$defs/message"
+        }
+      }
+    },
+    "definitions": {
+      "type": "object",
+      "description": "Reusable specs and templates, used through $ref: '#/definitions/<name>'. Not part of the bundled contract."
+    }
+  },
+  "$defs": {
+    "state": {
+      "description": "A provider state: the situation the provider must be in.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "type": "string",
+              "minLength": 1
+            },
+            "params": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    },
+    "given": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/state"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/state"
+          }
+        }
+      ]
+    },
+    "interaction": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable, unique id (defaults to a slug of the description)."
+        },
+        "description": {
+          "type": "string"
+        },
+        "given": {
+          "$ref": "#/$defs/given"
+        },
+        "strict": {
+          "type": "boolean",
+          "description": "Fail on response fields the contract does not list."
+        },
+        "request": {
+          "if": {
+            "type": "object",
+            "required": [
+              "$ref"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ref"
+          },
+          "else": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE",
+                  "HEAD",
+                  "OPTIONS",
+                  "get",
+                  "post",
+                  "put",
+                  "patch",
+                  "delete",
+                  "head",
+                  "options"
+                ]
+              },
+              "path": {
+                "description": "Literal path starting with '/', or a matcher with $regex and $example.",
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^/"
+                  },
+                  {
+                    "$ref": "#/$defs/matcher"
+                  }
+                ]
+              },
+              "query": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/spec"
+                }
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/spec"
+                }
+              },
+              "body": {
+                "$ref": "#/$defs/spec"
+              }
+            }
+          }
+        },
+        "response": {
+          "if": {
+            "type": "object",
+            "required": [
+              "$ref"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ref"
+          },
+          "else": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/spec"
+                }
+              },
+              "body": {
+                "$ref": "#/$defs/spec"
+              }
+            }
+          }
+        }
+      }
+    },
+    "message": {
+      "type": "object",
+      "required": [
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string",
+          "description": "Topic, queue or event name."
+        },
+        "given": {
+          "$ref": "#/$defs/given"
+        },
+        "payload": {
+          "$ref": "#/$defs/spec"
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/spec"
+          }
+        }
+      }
+    },
+    "spec": {
+      "description": "A value spec: a matcher ($-keys), a literal object, a literal array, or a literal scalar.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/matcher"
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/spec"
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/spec"
+          }
+        },
+        {
+          "type": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "null"
+          ]
+        }
+      ]
+    },
+    "matcher": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "enum": [
+          "$type",
+          "$example",
+          "$regex",
+          "$enum",
+          "$format",
+          "$min",
+          "$max",
+          "$minLength",
+          "$maxLength",
+          "$optional",
+          "$nullable",
+          "$eachLike",
+          "$minItems",
+          "$maxItems",
+          "$oneOf",
+          "$like",
+          "$fields",
+          "$strict",
+          "$equals",
+          "$description",
+          "$ref"
+        ]
+      },
+      "properties": {
+        "$type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "object",
+            "array",
+            "null",
+            "any"
+          ]
+        },
+        "$example": {
+          "description": "Example value used by the mock server and request builder."
+        },
+        "$regex": {
+          "type": "string",
+          "description": "Full-match regular expression."
+        },
+        "$enum": {
+          "type": "array",
+          "minItems": 1
+        },
+        "$format": {
+          "enum": [
+            "uuid",
+            "date-time",
+            "date",
+            "time",
+            "email",
+            "uri",
+            "ipv4",
+            "ipv6"
+          ]
+        },
+        "$min": {
+          "type": "number"
+        },
+        "$max": {
+          "type": "number"
+        },
+        "$minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "$maxLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "$optional": {
+          "type": "boolean",
+          "description": "The field may be absent."
+        },
+        "$nullable": {
+          "type": "boolean",
+          "description": "The value may be null."
+        },
+        "$eachLike": {
+          "$ref": "#/$defs/spec"
+        },
+        "$minItems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "$maxItems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "$oneOf": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/spec"
+          }
+        },
+        "$like": {
+          "description": "Example matched by type, recursively."
+        },
+        "$fields": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/spec"
+          },
+          "description": "Object fields; keys are literal (use this for JSON keys that start with $)."
+        },
+        "$strict": {
+          "type": "boolean"
+        },
+        "$equals": {
+          "description": "Exact value."
+        },
+        "$description": {
+          "type": "string"
+        },
+        "$ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "'#/definitions/Name', 'other.yaml' or 'other.yaml#/definitions/Name' (paths relative to this file)."
+        }
+      }
+    },
+    "ref": {
+      "type": "object",
+      "required": [
+        "$ref"
+      ],
+      "properties": {
+        "$ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "'#/definitions/Name', 'other.yaml' or 'other.yaml#/definitions/Name' (paths relative to this file)."
+        }
+      },
+      "description": "A reference to a definition in this file or to another local file."
+    }
+  }
+}

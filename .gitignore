@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Tools
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ContractSentinel local data (default broker file, reports)
+.contractsentinel/
+*.junit.xml
+
+# Polyglot example build output
+examples/polyglot/go-provider/go-provider
+node_modules/
