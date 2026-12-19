@@ -44,7 +44,8 @@ contractsentinel doctor                # checks Python, dependencies and (option
 ```
 
 This installs the latest version straight from GitHub. Once the first release is published
-([docs/releasing.md](docs/releasing.md)), `pip install contract-sentinel` works too.
+([docs/releasing.md](docs/releasing.md)), `pip install contract-sentinel` works too, and so
+does the Docker image `ghcr.io/poojakurbetti/contract-sentinel`.
 
 From a clone, with the demo and the test tools:
 
@@ -161,14 +162,17 @@ else. The full matcher reference is in [docs/contract-format.md](docs/contract-f
 ContractSentinel is written in Python, but nothing about your services has to be. Everything
 it does goes through the CLI and plain HTTP.
 
-- **CLI or Docker.** `pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"`, or build the image once and run it anywhere:
+- **CLI or Docker.** `pip install contract-sentinel`, or run the published image
+  (amd64 and arm64, so Apple Silicon Macs work too) with no Python at all:
 
   ```bash
-  docker build -t contractsentinel .
-  docker run --rm -v "$PWD:/work" contractsentinel lint contracts/
-  docker run --rm -v "$PWD:/work" --network host contractsentinel \
+  docker run --rm -v "$PWD:/work" ghcr.io/poojakurbetti/contract-sentinel lint contracts/
+  docker run --rm -v "$PWD:/work" --network host ghcr.io/poojakurbetti/contract-sentinel \
     verify contracts/web-shop.yaml --base-url http://localhost:8080 --state-url http://localhost:8080/_contract/state
   ```
+
+  Pin a version in CI (`ghcr.io/poojakurbetti/contract-sentinel:0.1.0`), or build it
+  yourself with `docker build -t contractsentinel .`.
 
 - **Consumer tests in any language** run against the HTTP mock:
   `contractsentinel mock contract.yaml --port 8080` (add `--host 0.0.0.0` inside Docker and
@@ -269,7 +273,7 @@ everything after `--` is the command that starts the server. Check it with `clau
 `~/.cursor/mcp.json` for every project).
 
 With Docker instead of a local install, use `"command": "docker"` and
-`"args": ["run", "-i", "--rm", "-v", "/path/to/project:/work", "contractsentinel", "mcp"]`.
+`"args": ["run", "-i", "--rm", "-v", "/path/to/project:/work", "ghcr.io/poojakurbetti/contract-sentinel", "mcp"]`.
 
 ## How ContractSentinel compares
 

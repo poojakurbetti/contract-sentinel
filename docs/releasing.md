@@ -1,9 +1,13 @@
 # Releasing to PyPI
 
-ContractSentinel is published as **`contract-sentinel`** on PyPI (`pip install contract-sentinel`,
-command `contractsentinel`). Releases use PyPI **trusted publishing**: GitHub Actions
-proves its identity to PyPI with a short-lived OpenID Connect token, so no PyPI password
-or API token is stored anywhere.
+ContractSentinel is published in two places on every release:
+
+- **PyPI** as **`contract-sentinel`** (`pip install contract-sentinel`, command
+  `contractsentinel`), using PyPI **trusted publishing**: GitHub Actions proves its
+  identity to PyPI with a short-lived OpenID Connect token, so no PyPI password or API
+  token is stored anywhere;
+- **GitHub Container Registry** as **`ghcr.io/poojakurbetti/contract-sentinel`**, for
+  amd64 and arm64, using the workflow's built-in `GITHUB_TOKEN` (no setup needed).
 
 ## One-time setup
 
@@ -21,6 +25,9 @@ or API token is stored anywhere.
 3. **GitHub environment.** In the repository, open *Settings → Environments → New
    environment* and name it `pypi`. Optionally add yourself as a required reviewer, so
    every release waits for your approval before it uploads.
+4. **After the first release only: make the image public.** Open your GitHub profile →
+   *Packages* → `contract-sentinel` → *Package settings* → *Change visibility* → *Public*.
+   (Skip this if the package page already says *Public*.)
 
 ## Every release
 
@@ -31,10 +38,19 @@ or API token is stored anywhere.
    - checks that the tag matches the version in `pyproject.toml`;
    - builds the sdist and the wheel and runs `twine check --strict` on them;
    - installs the wheel in a clean virtual environment and smoke-tests the CLI;
-   - uploads to PyPI through trusted publishing (after your approval, if you set one).
+   - uploads to PyPI through trusted publishing (after your approval, if you set one);
+   - builds the Docker image, smoke-tests it, and pushes `0.2.0`, `0.2` and `latest`
+     tags to ghcr.io for amd64 and arm64 (a pre-release does not move `latest`).
 
 You can also run the workflow by hand (*Actions → release → Run workflow*): it builds
 and checks everything but skips the upload, which makes it a safe dry run.
+
+## Check that a release worked
+
+```bash
+pip install contract-sentinel==0.2.0 && contractsentinel --version
+docker run --rm ghcr.io/poojakurbetti/contract-sentinel:0.2.0 --version
+```
 
 ## Check a build locally
 

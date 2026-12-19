@@ -1,8 +1,12 @@
 name: release
 
-# Publishes to PyPI when you publish a GitHub release (tag like v0.1.0).
-# Uses PyPI "trusted publishing" (OpenID Connect): no API token is stored in GitHub.
-# One-time setup is described in docs/releasing.md.
+# When you publish a GitHub release (tag like v0.1.0) this workflow:
+#   - publishes the Python package to PyPI with "trusted publishing" (OpenID Connect,
+#     so no API token is stored in GitHub);
+#   - publishes the Docker image to GitHub Container Registry (ghcr.io) for amd64 and
+#     arm64 (Intel/AMD servers and Apple Silicon Macs), using the built-in GITHUB_TOKEN.
+# Running it by hand (Actions -> release -> Run workflow) builds and tests everything
+# but publishes nothing. One-time setup is described in docs/releasing.md.
 
 on:
   release:
@@ -69,3 +73,61 @@ jobs:
           path: dist/
 
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  docker:
+    name: publish Docker image to ghcr.io
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to GitHub Container Registry
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3      # lets the amd64 runner build arm64 too
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Tags (0.1.0, 0.1 and latest)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+
+      - name: Build for this runner
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: contractsentinel:smoke
+
+      - name: Smoke test before publishing
+        run: |
+          docker run --rm contractsentinel:smoke --version
+          docker run --rm -v "$PWD:/work" contractsentinel:smoke lint examples/demo/contracts
+          docker run --rm contractsentinel:smoke schema > /dev/null
+
+      - name: Log in to ghcr.io
+        if: github.event_name == 'release'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build for amd64 + arm64 and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name == 'release' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
