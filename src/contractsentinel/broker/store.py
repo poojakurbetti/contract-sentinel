@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS contracts (
     UNIQUE (consumer, provider, version)
 );
 CREATE INDEX IF NOT EXISTS ix_contracts_provider ON contracts (provider, branch);
+-- Further branches a published version was published from (e.g. main, after a fast-forward merge).
+-- after_id is the newest contracts.id at that moment, so "latest on the branch" can be ordered.
+CREATE TABLE IF NOT EXISTS contract_branches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    after_id INTEGER NOT NULL,
+    UNIQUE (contract_id, branch)
+);
 CREATE TABLE IF NOT EXISTS verifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     provider TEXT NOT NULL,
@@ -350,7 +359,8 @@ class BrokerStore:
 
     def publish_contract(self, contract: Contract | dict[str, Any], version: str, branch: str | None = None) -> dict[str, Any]:
         """Publish ``contract`` as consumer ``version``. Re-publishing the same content is a no-op
-        (``created: False``); different content under the same version raises :class:`BrokerConflictError`.
+        (``created: False``), except that a new ``branch`` is added to the version's branches;
+        different content under the same version raises :class:`BrokerConflictError`.
         """
         if isinstance(contract, dict):
             try:
@@ -365,7 +375,8 @@ class BrokerStore:
         body = json.dumps(contract.to_dict())
         with self._write() as conn:
             existing = conn.execute(
-                "SELECT content_hash, branch, created_at FROM contracts WHERE consumer = ? AND provider = ? AND version = ?",
+                "SELECT id, content_hash, branch, created_at FROM contracts "
+                "WHERE consumer = ? AND provider = ? AND version = ?",
                 (contract.consumer, contract.provider, version_text),
             ).fetchone()
             if existing is not None:
@@ -374,6 +385,12 @@ class BrokerStore:
                         f"{contract.consumer} {version_text} already has a different contract with {contract.provider} "
                         f"(published hash {_short(existing['content_hash'])}, new hash {_short(content_hash)}). "
                         "Versions are immutable: publish the change under a new version."
+                    )
+                if branch_text and branch_text != existing["branch"]:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO contract_branches (contract_id, branch, after_id) "
+                        "SELECT ?, ?, MAX(id) FROM contracts",
+                        (existing["id"], branch_text),
                     )
                 return {
                     "consumer": contract.consumer,
@@ -410,6 +427,18 @@ class BrokerStore:
             ).fetchone()
         return Contract.from_dict(json.loads(row["body"])) if row else None
 
+    @staticmethod
+    def _latest_on_branch(conn: sqlite3.Connection, provider: str | None, branch: str) -> dict[str, int]:
+        """For each consumer of ``provider``, the id of the contract it published last from ``branch``."""
+        rows = conn.execute(
+            "SELECT consumer, id, id AS position, 0 AS link FROM contracts WHERE provider = ? AND branch = ? "
+            "UNION ALL SELECT c.consumer, c.id, b.after_id, b.id FROM contract_branches b "
+            "JOIN contracts c ON c.id = b.contract_id WHERE c.provider = ? AND b.branch = ? "
+            "ORDER BY position, link",
+            (provider, branch, provider, branch),
+        ).fetchall()
+        return {row["consumer"]: row["id"] for row in rows}  # the last one wins
+
     def contracts_for_verification(self, provider: str, branches: tuple[str, ...] | list[str] = ("main",)) -> list[ContractToVerify]:
         """The latest contract of each consumer on each branch, plus contracts of deployed consumer versions.
 
@@ -436,14 +465,8 @@ class BrokerStore:
 
         with self._read() as conn:
             for branch in branches:
-                rows = conn.execute(
-                    "SELECT c.* FROM contracts c WHERE c.provider = ? AND c.branch = ? AND c.id = ("
-                    "  SELECT MAX(c2.id) FROM contracts c2"
-                    "  WHERE c2.provider = c.provider AND c2.consumer = c.consumer AND c2.branch = c.branch"
-                    ") ORDER BY c.consumer",
-                    (provider_text, branch),
-                ).fetchall()
-                for row in rows:
+                for _, contract_id in sorted(self._latest_on_branch(conn, provider_text, branch).items()):
+                    row = conn.execute("SELECT * FROM contracts WHERE id = ?", (contract_id,)).fetchone()
                     add(row, f"latest from branch {branch}")
             deployed = conn.execute(
                 "SELECT c.*, d.environment FROM deployments d JOIN contracts c "

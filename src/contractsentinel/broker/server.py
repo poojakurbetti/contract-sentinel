@@ -14,6 +14,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import unquote
 
 import yaml
 from starlette.applications import Starlette
@@ -76,6 +77,19 @@ def _query(request: Request, name: str, *, required: bool = True) -> str | None:
             raise _BadRequest(f"query parameter '{name}' is required")
         return None
     return value.strip()
+
+
+def _path_names(request: Request, prefix: str, count: int) -> list[str]:
+    """The ``count`` names after ``prefix`` in the URL; the last one may contain plain slashes.
+
+    Read from the undecoded path, so names such as ``@scope/app`` (sent as ``%40scope%2Fapp``) stay whole.
+    """
+    raw = request.scope.get("raw_path")
+    path = raw.decode("latin-1") if raw else request.url.path
+    names = path.partition(prefix)[2].split("/", count - 1)
+    if len(names) < count or not all(names):
+        raise _NotFound(f"no such endpoint: {request.method} {request.url.path}")
+    return [unquote(name) for name in names]
 
 
 def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette:
@@ -143,12 +157,10 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
         return JSONResponse(result, status_code=201 if result["created"] else 200)
 
     async def get_contract(request: Request) -> Response:
-        params = request.path_params
-        contract = await run_in_threadpool(store.get_contract, params["consumer"], params["provider"], params["version"])
+        consumer, provider, version = _path_names(request, "/contracts/", 3)
+        contract = await run_in_threadpool(store.get_contract, consumer, provider, version)
         if contract is None:
-            raise _NotFound(
-                f"no contract from {params['consumer']} {params['version']} with {params['provider']}"
-            )
+            raise _NotFound(f"no contract from {consumer} {version} with {provider}")
         return JSONResponse(contract.to_dict())
 
     async def contracts_for_verification(request: Request) -> Response:
@@ -206,7 +218,7 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
         return JSONResponse(result, status_code=201 if result["created"] else 200)
 
     async def get_spec(request: Request) -> Response:
-        provider, version = request.path_params["provider"], request.path_params["version"]
+        provider, version = _path_names(request, "/specs/", 2)
         spec = await run_in_threadpool(store.get_spec, provider, version)
         if spec is None:
             raise _NotFound(f"no OpenAPI spec published for {provider} {version}")
@@ -243,13 +255,13 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
         Route("/health", endpoint(health, public=True), methods=["GET"]),
         Route("/", endpoint(overview), methods=["GET"]),
         Route("/contracts", endpoint(publish_contract), methods=["POST"]),
-        Route("/contracts/{consumer}/{provider}/{version:path}", endpoint(get_contract), methods=["GET"]),
-        Route("/providers/{provider}/contracts-for-verification", endpoint(contracts_for_verification), methods=["GET"]),
+        Route("/contracts/{names:path}", endpoint(get_contract), methods=["GET"]),
+        Route("/providers/{provider:path}/contracts-for-verification", endpoint(contracts_for_verification), methods=["GET"]),
         Route("/verifications", endpoint(record_verification), methods=["POST"]),
         Route("/deployments", endpoint(record_deployment), methods=["POST"]),
         Route("/deployed-version", endpoint(deployed_version), methods=["GET"]),
         Route("/specs", endpoint(publish_spec), methods=["POST"]),
-        Route("/specs/{provider}/{version:path}", endpoint(get_spec), methods=["GET"]),
+        Route("/specs/{names:path}", endpoint(get_spec), methods=["GET"]),
         Route("/can-i-deploy", endpoint(can_i_deploy), methods=["GET"]),
         Route("/matrix", endpoint(matrix), methods=["GET"]),
         Route("/pacticipants", endpoint(pacticipants), methods=["GET"]),

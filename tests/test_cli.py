@@ -284,6 +284,13 @@ def test_verify_publish_and_broker_flow(provider_v1: str, tmp_path: Path, capsys
     code, _, err = run(capsys, "verify", "--provider", "product-service", "--broker", db, "--base-url", provider_v1)
     assert code == 0 and "no contracts" in err
 
+    # ... and the reports a CI step asked for are still written
+    junit = tmp_path / "none.xml"
+    code, out, _ = run(capsys, "verify", "--provider", "product-service", "--broker", db, "--base-url", provider_v1,
+                       "--format", "json", "--junit", junit)
+    assert code == 0 and json.loads(out) == {"ok": True, "reports": []}
+    assert ET.parse(junit).getroot().tag == "testsuites"
+
     assert run(capsys, "publish", CONTRACT, "--version", "1.0.0", "--branch", "main", "--broker", db)[0] == 0
     code, out, err = run(
         capsys,

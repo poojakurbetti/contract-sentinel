@@ -289,6 +289,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
             targets.append((item.contract, item.content_hash))
         if not targets:
             _err(f"warning: the broker has no contracts for provider {args.provider!r} on {', '.join(branches)}")
+            if args.format == "json":  # scripts and CI steps still get the output they asked for
+                _emit([], args.format)
+            if args.junit:
+                _write_junit(args.junit, [])
             return EXIT_OK
     else:
         raise CLIError("give a CONTRACT file, or --provider NAME (with --broker TARGET) to fetch contracts")

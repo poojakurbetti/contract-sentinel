@@ -2,8 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax import saxutils
+
+# Characters XML 1.0 does not allow, even escaped (e.g. ANSI colours in a provider's error page).
+_XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def escape(text: str) -> str:
+    """``text`` for an XML element; characters XML cannot hold become ``\ufffd``."""
+    return saxutils.escape(_XML_ILLEGAL.sub("\ufffd", text))
+
+
+def quoteattr(text: str) -> str:
+    """``text`` as a quoted XML attribute; characters XML cannot hold become ``\ufffd``."""
+    return saxutils.quoteattr(_XML_ILLEGAL.sub("\ufffd", text))
 
 
 @dataclass
