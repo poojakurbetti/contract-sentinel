@@ -11,7 +11,8 @@ from __future__ import annotations
 import hmac
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import unquote
 
@@ -27,11 +28,16 @@ from .. import __version__
 from ..contract import Contract, ContractError
 from .page import HEADERS, render_page
 from .store import BrokerConflictError, BrokerError, BrokerInputError, BrokerStore
+from .webhooks import CONTRACT_CHANGED, VERIFICATION_RECORDED, WebhookSender
 
 __all__ = ["create_broker_app"]
 
 log = logging.getLogger("contractsentinel.broker")
 Handler = Callable[[Request], Awaitable[Response]]
+_CONTRACT_EVENT = ("consumer", "provider", "version", "content_hash", "created_at")
+_VERIFICATION_EVENT = (
+    "consumer", "provider", "provider_version", "branch", "content_hash", "success", "created_at",
+)  # fmt: skip
 
 
 class _BadRequest(Exception):
@@ -92,9 +98,26 @@ def _path_names(request: Request, prefix: str, count: int) -> list[str]:
     return [unquote(name) for name in names]
 
 
-def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette:
-    """Build the broker's ASGI app around ``store``. Serve it with uvicorn or ``BackgroundServer``."""
+def create_broker_app(store: BrokerStore, token: str | None = None, *, webhooks: WebhookSender | None = None) -> Starlette:
+    """Build the broker's ASGI app around ``store``. Serve it with uvicorn or ``BackgroundServer``.
+
+    ``webhooks`` is told about changed contracts and recorded verifications, and closed on shutdown.
+    """
     expected = f"Bearer {token}".encode() if token else None
+
+    def notify(event: str, data: dict[str, Any]) -> None:
+        if webhooks is None:
+            return
+        try:
+            webhooks.send(event, data)
+        except Exception as exc:  # the result is already stored; a webhook problem must not fail the request
+            log.warning("webhook %s could not be queued (%s)", event, type(exc).__name__)
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        yield
+        if webhooks is not None:
+            await run_in_threadpool(webhooks.close)
 
     def authorised(request: Request) -> bool:
         if expected is None:
@@ -155,6 +178,9 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
         version = _string(data, "version")
         branch = _string(data, "branch", required=False)
         result = await run_in_threadpool(store.publish_contract, contract, version, branch)
+        if result["content_changed"]:
+            # the branch of this publication, also when the version was first published from another one
+            notify(CONTRACT_CHANGED, {**{k: result[k] for k in _CONTRACT_EVENT}, "branch": branch or result["branch"]})
         return JSONResponse(result, status_code=201 if result["created"] else 200)
 
     async def get_contract(request: Request) -> Response:
@@ -188,6 +214,7 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
             "branch": _string(data, "branch", required=False),
         }
         result = await run_in_threadpool(lambda: store.record_verification(success=success, results=results, **fields))
+        notify(VERIFICATION_RECORDED, {k: result[k] for k in _VERIFICATION_EVENT})
         return JSONResponse(result, status_code=201)
 
     async def record_deployment(request: Request) -> Response:
@@ -267,6 +294,6 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
         Route("/matrix", endpoint(matrix), methods=["GET"]),
         Route("/pacticipants", endpoint(pacticipants), methods=["GET"]),
     ]
-    app = Starlette(routes=routes, exception_handlers={HTTPException: http_error, Exception: server_error})
+    app = Starlette(routes=routes, lifespan=lifespan, exception_handlers={HTTPException: http_error, Exception: server_error})
     app.state.store = store
     return app

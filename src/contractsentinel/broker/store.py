@@ -382,6 +382,8 @@ class BrokerStore:
         """Publish ``contract`` as consumer ``version``. Re-publishing the same content is a no-op
         (``created: False``), except that a new ``branch`` is added to the version's branches;
         different content under the same version raises :class:`BrokerConflictError`.
+        ``content_changed`` says whether this differs from what the consumer last published for the
+        provider on that branch (or at all, for the first publication on a branch).
         """
         if isinstance(contract, dict):
             try:
@@ -407,12 +409,15 @@ class BrokerStore:
                         f"(published hash {_short(existing['content_hash'])}, new hash {_short(content_hash)}). "
                         "Versions are immutable: publish the change under a new version."
                     )
+                changed = False
                 if branch_text and branch_text != existing["branch"]:
-                    conn.execute(
+                    previous = self._previous_hash(conn, contract, branch_text)
+                    linked = conn.execute(
                         "INSERT OR IGNORE INTO contract_branches (contract_id, branch, after_id) "
                         "SELECT ?, ?, MAX(id) FROM contracts",
                         (existing["id"], branch_text),
-                    )
+                    ).rowcount
+                    changed = bool(linked) and previous != content_hash
                 return {
                     "consumer": contract.consumer,
                     "provider": contract.provider,
@@ -420,9 +425,11 @@ class BrokerStore:
                     "branch": existing["branch"],
                     "content_hash": content_hash,
                     "created": False,
+                    "content_changed": changed,
                     "created_at": existing["created_at"],
                 }
             created_at = _now()
+            changed = self._previous_hash(conn, contract, branch_text) != content_hash
             conn.execute(
                 "INSERT INTO contracts (consumer, provider, version, branch, content_hash, body, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -436,8 +443,19 @@ class BrokerStore:
             "branch": branch_text,
             "content_hash": content_hash,
             "created": True,
+            "content_changed": changed,
             "created_at": created_at,
         }
+
+    def _previous_hash(self, conn: sqlite3.Connection, contract: Contract, branch: str | None) -> str | None:
+        """The hash this consumer last published for the provider on ``branch``, or else on any branch."""
+        latest = self._latest_on_branch(conn, contract.provider, branch).get(contract.consumer) if branch else None
+        row = conn.execute(
+            "SELECT content_hash FROM contracts WHERE consumer = ? AND provider = ? AND (id = ? OR ? IS NULL) "
+            "ORDER BY id DESC LIMIT 1",
+            (contract.consumer, contract.provider, latest, latest),
+        ).fetchone()
+        return row["content_hash"] if row else None
 
     def get_contract(self, consumer: str, provider: str, version: str) -> Contract | None:
         """The contract ``consumer`` published for ``provider`` at ``version``, or None."""

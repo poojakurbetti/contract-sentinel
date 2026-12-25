@@ -453,18 +453,26 @@ def cmd_diff(args: argparse.Namespace) -> int:
 def cmd_broker_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from .broker import BrokerStore, create_broker_app
+    from .broker import BrokerStore, WebhookSender, create_broker_app
 
+    urls = [*(args.webhook or []), *os.environ.get("CONTRACTSENTINEL_WEBHOOKS", "").split()]
+    secret = os.environ.get("CONTRACTSENTINEL_WEBHOOK_SECRET") or None
+    try:
+        webhooks = WebhookSender(urls, secret=secret) if urls else None
+    except ValueError as exc:
+        raise CLIError(str(exc)) from exc
     db = Path(args.db)
     db.parent.mkdir(parents=True, exist_ok=True)
     token = args.token or os.environ.get("CONTRACTSENTINEL_BROKER_TOKEN") or None
     _err(
         f"ContractSentinel broker on http://{args.host}:{args.port}  (database: {db}, auth: {'bearer token' if token else 'none'})"
     )
+    if webhooks:
+        _err(f"webhooks ({'signed' if secret else 'not signed'}): {', '.join(webhooks.names)}")
     if args.host not in ("127.0.0.1", "localhost", "::1") and not token:
         _err("warning: listening on a non-local address without --token; anyone who can reach it can publish results")
     with BrokerStore(db) as store:
-        uvicorn.run(create_broker_app(store, token=token), host=args.host, port=args.port, log_level="info")
+        uvicorn.run(create_broker_app(store, token=token, webhooks=webhooks), host=args.host, port=args.port, log_level="info")
     return EXIT_OK
 
 
@@ -898,6 +906,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=9292)
     p.add_argument("--token", help="require this bearer token (default: $CONTRACTSENTINEL_BROKER_TOKEN)")
+    p.add_argument(
+        "--webhook",
+        action="append",
+        metavar="URL",
+        help="POST JSON here when a contract changes or a verification is recorded (repeatable; also "
+        "$CONTRACTSENTINEL_WEBHOOKS, separated by spaces). Signed when $CONTRACTSENTINEL_WEBHOOK_SECRET is set",
+    )
 
     p = command("publish", cmd_publish, "publish a consumer contract version to the broker")
     p.add_argument("contract", metavar="CONTRACT")

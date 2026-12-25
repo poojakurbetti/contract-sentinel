@@ -19,6 +19,7 @@ from .store import (
     DeployDecision,
     MatrixRow,
 )
+from .webhooks import WebhookSender
 
 __all__ = [
     "DEFAULT_BROKER_PATH",
@@ -31,6 +32,7 @@ __all__ = [
     "DeployDecision",
     "MatrixRow",
     "RemoteBroker",
+    "WebhookSender",
     "create_broker_app",
     "open_broker",
 ]
