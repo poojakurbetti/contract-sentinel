@@ -38,14 +38,18 @@ with Pact and PactFlow ([details and sources](docs/pactflow-gaps.md)):
 ## Install
 
 ```bash
-pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"   # Python 3.10+
+pip install contract-sentinel          # Python 3.10+
 contractsentinel --version
 contractsentinel doctor                # checks Python, dependencies and (optionally) your setup
 ```
 
-This installs the latest version straight from GitHub. Once the first release is published
-([docs/releasing.md](docs/releasing.md)), `pip install contract-sentinel` works too, and so
-does the Docker image `ghcr.io/poojakurbetti/contract-sentinel`.
+This installs the latest release from [PyPI](https://pypi.org/project/contract-sentinel/).
+Pending contracts, webhooks and the detailed broker page are newer than release 0.1.0. Until
+the next release, get them straight from GitHub:
+
+```bash
+pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"
+```
 
 From a clone, with the demo and the test tools:
 
@@ -157,6 +161,42 @@ interactions:
 List only the fields the consumer reads. The provider stays free to change everything
 else. The full matcher reference is in [docs/contract-format.md](docs/contract-format.md).
 
+## The broker: pending contracts, web page and webhooks
+
+**Pending contracts.** A new or changed consumer contract should not turn a provider's build
+red before the provider team has had a chance to support it:
+
+```bash
+contractsentinel verify --provider product-service --broker "$BROKER" --base-url "$BASE_URL" \
+  --provider-version "$SHA" --publish --allow-pending
+```
+
+With `--allow-pending`, a contract that no version of the provider has ever passed is still
+verified and reported as `PENDING` (`skipped` in JUnit), but it does not change the exit code.
+Once a passing result is recorded with `--publish`, later failures fail the build again. A
+pending contract is never treated as verified: its failure is recorded, and `can-i-deploy`
+says NO. Both the CLI and the broker need a version with this feature. With an older broker,
+failures simply keep failing the build.
+
+**Web page.** `contractsentinel broker serve`, then open `http://127.0.0.1:9292/`. The read-only
+page shows every consumer/provider pair, their versions, the latest results and when they were
+recorded, why a verification failed, and what is deployed where. With a token, the page needs
+the same `Authorization: Bearer` header as the API, which a browser does not send by itself.
+
+**Webhooks.** `contractsentinel broker serve --webhook https://ci.example.com/hooks/contracts`
+(repeatable, or `$CONTRACTSENTINEL_WEBHOOKS`, separated by spaces) sends a JSON `POST` when:
+
+| Event | When | `data` |
+|-------|------|--------|
+| `contract_content_changed` | a contract is published with content that differs from the consumer's last one on that branch | consumer, provider, version, branch, content_hash, created_at |
+| `verification_recorded` | a verification result is recorded | consumer, provider, provider_version, branch, content_hash, success, created_at |
+
+The body is `{"event", "delivery", "sent_at", "data"}`. With `$CONTRACTSENTINEL_WEBHOOK_SECRET`
+set, the header `X-ContractSentinel-Signature` is `sha256=` plus the hex HMAC-SHA256 of the raw
+body. Each call has a 5 second timeout and at most 3 attempts. A failing webhook is logged and
+never fails a publish. Delivery is best effort: the queue is in memory, and nothing is sent when
+the CLI writes to a SQLite file directly, without `broker serve`.
+
 ## Use it from any language
 
 ContractSentinel is written in Python, but nothing about your services has to be. Everything
@@ -204,14 +244,14 @@ or input error (bad contract, missing file, unreachable broker).
 |---------|--------------|
 | `contractsentinel lint CONTRACT...` | YAML syntax, JSON Schema structure (typos get a "did you mean") and semantic checks |
 | `contractsentinel mock CONTRACT... [--port 8080] [--host H] [--cors] [--run CMD]` | Serve a mock provider; with `--run`, run your tests and fail on unused interactions or unmatched calls |
-| `contractsentinel verify (CONTRACT \| --provider NAME --broker TARGET) --base-url URL [--state-url URL] [--message-url URL] [--header 'K: V']... [--strict] [--provider-version V --branch B --publish] [--format text\|json\|markdown] [--junit FILE]` | Verify a running provider |
+| `contractsentinel verify (CONTRACT \| --provider NAME --broker TARGET) --base-url URL [--state-url URL] [--message-url URL] [--header 'K: V']... [--strict] [--provider-version V --branch B --publish] [--allow-pending] [--format text\|json\|markdown] [--junit FILE]` | Verify a running provider |
 | `contractsentinel record --upstream URL --consumer C --provider P --out FILE [--port 9000] [--run CMD]` | Recording proxy: build a contract from live traffic |
 | `contractsentinel record --har FILE --consumer C --provider P --out FILE [--base-url URL]` | Build a contract from a HAR file (browser dev tools, proxies) |
 | `contractsentinel openapi check CONTRACT SPEC [--format ...] [--junit FILE]` | Is the contract compatible with the provider's OpenAPI? |
 | `contractsentinel openapi drift SPEC --base-url URL [--header ...] [--include-unsafe] [--format ...] [--junit FILE]` | Does the running provider still match its OpenAPI? |
 | `contractsentinel openapi generate SPEC --consumer C --provider P [--operation ID]... --out FILE` | Starter contract from OpenAPI |
 | `contractsentinel diff OLD_SPEC NEW_SPEC [--contracts PATH]... [--provider NAME --broker TARGET] [--fail-on-breaking] [--format ...]` | Classify changes; exit 1 when a breaking change affects a consumer |
-| `contractsentinel broker serve [--db FILE] [--host 127.0.0.1] [--port 9292] [--token T]` | Run the broker over HTTP |
+| `contractsentinel broker serve [--db FILE] [--host 127.0.0.1] [--port 9292] [--token T] [--webhook URL]...` | Run the broker over HTTP |
 | `contractsentinel publish CONTRACT --version V [--branch B] [--broker TARGET]` | Publish a consumer contract version |
 | `contractsentinel publish-spec SPEC --provider P --version V [--branch B] [--broker TARGET]` | Publish a provider's OpenAPI (bi-directional) |
 | `contractsentinel record-deployment PACTICIPANT VERSION ENVIRONMENT [--broker TARGET]` | Record what runs where |
@@ -293,10 +333,10 @@ used. ContractSentinel makes different trade-offs. The table summarises them, an
 
 **Where Pact and PactFlow are ahead today.** They have years of production use and a large
 community. Their native libraries let contracts live inside unit tests in many languages.
-The broker has pending and work-in-progress pacts and webhooks. A plugin framework covers
-other protocols such as gRPC and Protobuf. PactFlow adds a hosted service, a full web UI,
-team management and vendor support. ContractSentinel 0.1 covers HTTP/JSON and messages, has
-a minimal broker page instead of a UI, and is a young project.
+The broker has work-in-progress pacts, and more ways to configure webhooks and pending pacts. A
+plugin framework covers other protocols such as gRPC and Protobuf. PactFlow adds a hosted
+service, a full web UI, team management and vendor support. ContractSentinel covers HTTP/JSON
+and messages, has one read-only broker page instead of a UI, and is a young project.
 
 ## Project layout
 

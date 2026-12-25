@@ -186,6 +186,68 @@ def test_contracts_for_verification_branches_deployments_and_dedupe(store: Broke
     assert round_trip == web
 
 
+def test_a_contract_is_pending_until_the_provider_has_passed_it_once(store: BrokerStore) -> None:
+    def pending(provider: str = "shop") -> dict[str, bool]:
+        return {c.version: c.pending for c in store.contracts_for_verification(provider, ("main", "next"))}
+
+    contract, changed = make_contract(), make_contract(field="title")
+    store.publish_contract(contract, "1", "main")
+    assert pending() == {"1": True}
+    verify(store, contract, "10", success=False)
+    assert pending() == {"1": True}  # a failure is not a first pass
+    verify(store, contract, "11")
+    verify(store, contract, "12", success=False)
+    assert pending() == {"1": False}  # passed once: later failures count
+    store.publish_contract(changed, "2", "next")
+    assert pending() == {"1": False, "2": True}  # changed content starts again
+    # another consumer or provider passing something never clears it
+    store.record_verification(provider="other", provider_version="1", consumer="web",
+                              content_hash=changed.content_hash(), success=True)
+    store.record_verification(provider="shop", provider_version="1", consumer="mobile",
+                              content_hash=changed.content_hash(), success=True)
+    assert pending() == {"1": False, "2": True}
+    # an answer from a 0.1 broker has no "pending": treated as not pending, so failures still fail
+    old_answer = store.contracts_for_verification("shop", "next")[0].to_dict()
+    assert ContractToVerify.from_dict(old_answer).pending is True
+    del old_answer["pending"]
+    assert ContractToVerify.from_dict(old_answer).pending is False
+
+
+@pytest.mark.parametrize("first_branch", ["feature-x", None])
+def test_a_version_republished_on_another_branch_is_verified_there(store: BrokerStore, first_branch: str | None) -> None:
+    """A fast-forward merge publishes the same commit SHA again, now from main."""
+    store.publish_contract(make_contract(), "sha1", "main")
+    changed = make_contract(field="title")
+    store.publish_contract(changed, "sha2", first_branch)
+    store.publish_contract(make_contract(consumer="mobile"), "m1", "main")
+    assert store.publish_contract(changed, "sha2", "main")["created"] is False
+    assert [(c.consumer, c.version) for c in store.contracts_for_verification("shop")] == [("mobile", "m1"), ("web", "sha2")]
+    # a CI re-run of the old commit does not make it the latest again; a new version does
+    store.publish_contract(make_contract(), "sha1", "main")
+    assert store.contracts_for_verification("shop")[1].version == "sha2"
+    store.publish_contract(make_contract(), "sha3", "main")
+    assert store.contracts_for_verification("shop")[1].version == "sha3"
+
+
+def test_a_database_made_by_0_1_0_keeps_working(tmp_path: Path) -> None:
+    """The fixture is a dump of a file written by the 0.1.0 code."""
+    path = tmp_path / "broker.db"
+    old = sqlite3.connect(path)
+    old.executescript((Path(__file__).parent / "fixtures" / "broker-0.1.0.sql").read_text(encoding="utf-8"))
+    old.close()
+    with BrokerStore(path) as store:
+        assert [(c.consumer, c.version) for c in store.contracts_for_verification("shop")] == [
+            ("mobile", "5.0.0"), ("web", "1.0.0")]
+        assert [c.pending for c in store.contracts_for_verification("shop")] == [True, False]
+        assert store.can_i_deploy("web", "1.0.0", "prod").ok
+        assert not store.can_i_deploy("shop", "11", "prod").ok
+        store.publish_contract(make_contract(field="title"), "2.0.0", "main")
+        assert store.contracts_for_verification("shop")[1].version == "2.0.0"
+    with BrokerStore(path) as store:  # and opening it again changes nothing
+        assert store.contracts_for_verification("shop")[1].version == "2.0.0"
+        assert len(store.matrix()) == 4
+
+
 # ---------------------------------------------------------------------------
 # can-i-deploy: every branch
 # ---------------------------------------------------------------------------
@@ -544,6 +606,20 @@ def test_remote_broker_round_trips(served: tuple[str, BrokerStore]) -> None:
         assert remote.get_spec("remote-shop", "2") is None
         assert remote.matrix(consumer="remote-web")[0]["provider_version"] == "r2"
         assert any(p["name"] == "remote-web" for p in remote.pacticipants())
+
+
+def test_remote_broker_names_with_slashes(served: tuple[str, BrokerStore]) -> None:
+    contract = make_contract("@org/web", "@org/shop")
+    with RemoteBroker(served[0], TOKEN) as remote:
+        remote.publish_contract(contract, "release/1", "main")
+        remote.publish_spec("@org/shop", "release/2", SHOP_SPEC)
+        assert [c.consumer for c in remote.contracts_for_verification("@org/shop")] == ["@org/web"]
+        assert remote.get_contract("@org/web", "@org/shop", "release/1") == contract
+        assert remote.get_spec("@org/shop", "release/2") is not None
+    plain = httpx.get(f"{served[0]}/contracts/%40org%2Fweb/%40org%2Fshop/release/1", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert plain.status_code == 200 and plain.json()["consumer"] == "@org/web"
+    short = httpx.get(f"{served[0]}/contracts/web/shop", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert short.status_code == 404 and "no such endpoint" in short.json()["error"]
 
 
 def test_remote_broker_error_mapping(served: tuple[str, BrokerStore]) -> None:

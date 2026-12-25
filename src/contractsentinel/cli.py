@@ -121,7 +121,7 @@ def _close_brokers() -> None:
 
 
 def _report_ok(report: Any) -> bool:
-    for name in ("passed", "compatible", "ok"):
+    for name in ("ok", "passed", "compatible"):
         value = getattr(report, name, None)
         if isinstance(value, bool):
             return value
@@ -277,18 +277,26 @@ def cmd_verify(args: argparse.Namespace) -> int:
     headers = _parse_headers(args.header)
     if args.publish and not args.provider_version:
         raise CLIError("--publish needs --provider-version (and usually --branch)")
+    if args.allow_pending and (args.contract or not args.provider):
+        raise CLIError("--allow-pending needs --provider NAME (with --broker TARGET): the broker knows what is pending")
     broker = None
-    targets: list[tuple[Any, str]] = []  # (contract, content hash)
+    targets: list[tuple[Any, str, bool]] = []  # (contract, content hash, pending)
     if args.contract:
-        targets = [(c, c.content_hash()) for c in _load_contracts([args.contract])]
+        targets = [(c, c.content_hash(), False) for c in _load_contracts([args.contract])]
     elif args.provider:
         broker = _open_broker(args.broker, args.token)
         branches = tuple(args.consumer_branch or ["main"])
         for item in broker.contracts_for_verification(args.provider, branches):
-            _err(f"verifying {item.consumer} {item.version} ({'; '.join(item.reasons)})")
-            targets.append((item.contract, item.content_hash))
+            pending = args.allow_pending and item.pending
+            reasons = [*item.reasons, *(["pending"] if pending else [])]
+            _err(f"verifying {item.consumer} {item.version} ({'; '.join(reasons)})")
+            targets.append((item.contract, item.content_hash, pending))
         if not targets:
             _err(f"warning: the broker has no contracts for provider {args.provider!r} on {', '.join(branches)}")
+            if args.format == "json":  # scripts and CI steps still get the output they asked for
+                _emit([], args.format)
+            if args.junit:
+                _write_junit(args.junit, [])
             return EXIT_OK
     else:
         raise CLIError("give a CONTRACT file, or --provider NAME (with --broker TARGET) to fetch contracts")
@@ -303,14 +311,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
         provider_version=args.provider_version,
     )
     reports = []
-    for contract, _ in targets:
+    for contract, _, pending in targets:
         for problem in verifier.preflight(contract):
             _err(f"preflight: {problem}")
-        reports.append(verifier.verify(contract))
+        report = verifier.verify(contract)
+        report.pending = pending
+        reports.append(report)
 
     if args.publish:
         broker = broker or _open_broker(args.broker, args.token)
-        for (contract, content_hash), report in zip(targets, reports, strict=True):
+        for (contract, content_hash, _), report in zip(targets, reports, strict=True):
             broker.record_verification(
                 provider=contract.provider,
                 provider_version=args.provider_version,
@@ -326,7 +336,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
     _emit(reports, args.format)
     if args.junit:
         _write_junit(args.junit, reports)
-    return EXIT_OK if all(r.passed for r in reports) else EXIT_FAILED
+    if any(r.pending and r.passed for r in reports) and not args.publish:
+        _err("note: a pending contract passed, but stays pending until a passing result is recorded with --publish")
+    return EXIT_OK if all(r.ok for r in reports) else EXIT_FAILED
 
 
 def cmd_record(args: argparse.Namespace) -> int:
@@ -441,18 +453,26 @@ def cmd_diff(args: argparse.Namespace) -> int:
 def cmd_broker_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from .broker import BrokerStore, create_broker_app
+    from .broker import BrokerStore, WebhookSender, create_broker_app
 
+    urls = [*(args.webhook or []), *os.environ.get("CONTRACTSENTINEL_WEBHOOKS", "").split()]
+    secret = os.environ.get("CONTRACTSENTINEL_WEBHOOK_SECRET") or None
+    try:
+        webhooks = WebhookSender(urls, secret=secret) if urls else None
+    except ValueError as exc:
+        raise CLIError(str(exc)) from exc
     db = Path(args.db)
     db.parent.mkdir(parents=True, exist_ok=True)
     token = args.token or os.environ.get("CONTRACTSENTINEL_BROKER_TOKEN") or None
     _err(
         f"ContractSentinel broker on http://{args.host}:{args.port}  (database: {db}, auth: {'bearer token' if token else 'none'})"
     )
+    if webhooks:
+        _err(f"webhooks ({'signed' if secret else 'not signed'}): {', '.join(webhooks.names)}")
     if args.host not in ("127.0.0.1", "localhost", "::1") and not token:
         _err("warning: listening on a non-local address without --token; anyone who can reach it can publish results")
     with BrokerStore(db) as store:
-        uvicorn.run(create_broker_app(store, token=token), host=args.host, port=args.port, log_level="info")
+        uvicorn.run(create_broker_app(store, token=token, webhooks=webhooks), host=args.host, port=args.port, log_level="info")
     return EXIT_OK
 
 
@@ -826,6 +846,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=10.0, help="seconds per request (default 10)")
     p.add_argument("--provider", help="fetch the contracts to verify for this provider from the broker")
     p.add_argument("--consumer-branch", action="append", metavar="B", help="consumer branch to verify (default main)")
+    p.add_argument(
+        "--allow-pending",
+        action="store_true",
+        help="with --provider: report failures of contracts this provider has never passed, without failing (exit 0)",
+    )
     p.add_argument("--provider-version", metavar="V")
     p.add_argument("--branch", metavar="B", help="provider branch, recorded with --publish")
     p.add_argument("--publish", action="store_true", help="record the results in the broker")
@@ -881,6 +906,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=9292)
     p.add_argument("--token", help="require this bearer token (default: $CONTRACTSENTINEL_BROKER_TOKEN)")
+    p.add_argument(
+        "--webhook",
+        action="append",
+        metavar="URL",
+        help="POST JSON here when a contract changes or a verification is recorded (repeatable; also "
+        "$CONTRACTSENTINEL_WEBHOOKS, separated by spaces). Signed when $CONTRACTSENTINEL_WEBHOOK_SECRET is set",
+    )
 
     p = command("publish", cmd_publish, "publish a consumer contract version to the broker")
     p.add_argument("contract", metavar="CONTRACT")

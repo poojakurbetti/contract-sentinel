@@ -303,3 +303,12 @@ def test_load_contracts_file_and_directory(contract, tmp_path):
     loaded = load_contracts(tmp_path)
     assert [c.consumer for c in loaded] == ["a", "web-shop"]  # sorted by file name
     assert load_contracts(tmp_path / "b.yaml")[0].provider == "product-service"
+
+
+def test_unquoted_yaml_dates_stay_text(tmp_path):
+    """YAML reads 2026-01-15 as a date object, which JSON (and so the mock and the broker) cannot send."""
+    text = YAML.replace("metadata: {team: shop}", "metadata: {since: 2026-01-15, at: 2026-01-15T09:30:00Z}")
+    contract = Contract.loads(text)
+    assert contract.metadata == {"since": "2026-01-15", "at": "2026-01-15T09:30:00Z"}
+    assert json.loads(contract.to_json())["metadata"] == contract.metadata
+    assert Contract.loads(contract.to_yaml()) == contract

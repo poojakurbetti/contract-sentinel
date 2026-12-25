@@ -164,7 +164,8 @@ InteractionResult(interaction_id, description, kind: "http" | "message", passed:
                   mismatches: list[Mismatch], error: str | None, duration_ms: float,
                   request: dict, response: dict)
 VerificationReport(consumer, provider, provider_version, content_hash, results, started_at, finished_at)
-  .passed, .summary() -> dict(total, passed, failed), .to_dict(), VerificationReport.from_dict(d),
+  .pending (set by `verify --allow-pending`), .passed, .ok (passed or pending; decides the exit code),
+  .outcome ("PASS" | "FAIL" | "PENDING"), .summary() -> dict(total, passed, failed), .to_dict(), VerificationReport.from_dict(d),
   .to_text(), .to_markdown(), .to_junit_xml()
 ```
 - **State hook protocol (any language):** `POST {state_url}` with JSON `{"action": "setup"|"teardown", "state": name, "params": {...}, "consumer": ..., "provider": ...}`. Any 2xx counts as success. Setup runs for each state before the interaction; teardown runs after it, once per state, in reverse order. A failed setup is an interaction error naming the state.
@@ -249,7 +250,7 @@ Import supports Pact v2 (`matchingRules` with `$.body...` keys, `providerState`)
 ```python
 # broker/store.py
 BrokerStore(path: str | Path = ":memory:")      # thread-safe; creates tables on first use
-  .publish_contract(contract: Contract, version: str, branch: str | None = None) -> dict  # {consumer, provider, version, content_hash, created}
+  .publish_contract(contract: Contract, version: str, branch: str | None = None) -> dict  # {consumer, provider, version, content_hash, created, content_changed}
   .get_contract(consumer, provider, version) -> Contract | None
   .contracts_for_verification(provider: str, branches: tuple[str, ...] = ("main",)) -> list[ContractToVerify]
        # latest contract per consumer on each branch + contracts of consumer versions currently deployed anywhere;
@@ -262,7 +263,9 @@ BrokerStore(path: str | Path = ":memory:")      # thread-safe; creates tables on
   .can_i_deploy(pacticipant, version, environment) -> DeployDecision
   .matrix(consumer: str | None = None, provider: str | None = None) -> list[dict]
   .pacticipants() -> list[dict]
-ContractToVerify(consumer, version, branch, content_hash, contract: Contract, reasons: list[str])
+  .pairs(max_rows=10) -> list[dict];  .deployments() -> list[dict]      # for the HTML page
+ContractToVerify(consumer, version, branch, content_hash, contract: Contract, reasons: list[str], pending: bool)
+       # pending: no version of the provider ever verified this content_hash successfully
 MatrixRow(consumer, consumer_version, provider, provider_version, ok: bool, reason: str)
 DeployDecision(ok, pacticipant, version, environment, rows: list[MatrixRow])   # to_dict/to_text/to_markdown
 ```
@@ -273,10 +276,16 @@ can-i-deploy (version unknown to the broker → not ok):
 
 ```python
 # broker/server.py
-create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
+create_broker_app(store: BrokerStore, token: str | None = None, *, webhooks: WebhookSender | None = None) -> Starlette
+# broker/page.py: render_page(pacticipants, pairs, deployments) -> str      # the read-only page at /
+# broker/webhooks.py
+WebhookSender(urls, *, secret=None, timeout=5.0, attempts=3, retry_delay=1.0)
+  .send(event, data)      # queues and returns; one background thread per URL
+  .close(timeout=10.0)    # delivers what is queued; called on shutdown
 ```
+Webhook URLs come only from the operator (`--webhook`, `$CONTRACTSENTINEL_WEBHOOKS`), never from a request.
 JSON endpoints. If a token is set, every endpoint except `GET /health` needs `Authorization: Bearer <token>`.
-`GET /health`, `GET /` (small HTML overview), `POST /contracts` `{contract, version, branch}`,
+`GET /health`, `GET /` (read-only HTML page), `POST /contracts` `{contract, version, branch}`,
 `GET /contracts/{consumer}/{provider}/{version}`, `GET /providers/{provider}/contracts-for-verification?branch=main`,
 `POST /verifications`, `POST /deployments`, `POST /specs`,
 `GET /can-i-deploy?pacticipant=&version=&environment=`, `GET /matrix?consumer=&provider=`, `GET /pacticipants`.
@@ -299,14 +308,14 @@ contractsentinel lint CONTRACT...
 contractsentinel mock CONTRACT... [--port 8080]                       # serve until Ctrl-C
 contractsentinel verify (CONTRACT | --broker TARGET --provider NAME) --base-url URL
                      [--state-url URL] [--message-url URL] [--header 'K: V']... [--strict]
-                     [--provider-version V --branch B --publish] [--format text|json|markdown] [--junit FILE]
+                     [--provider-version V --branch B --publish] [--allow-pending] [--format text|json|markdown] [--junit FILE]
 contractsentinel record --upstream URL --consumer C --provider P --out FILE [--port 9000]   # proxy until Ctrl-C, then write
 contractsentinel record --har FILE --consumer C --provider P --out FILE [--base-url URL]
 contractsentinel openapi check CONTRACT SPEC [--format ...] [--junit FILE]
 contractsentinel openapi drift SPEC --base-url URL [--header ...] [--include-unsafe] [--format ...]
 contractsentinel openapi generate SPEC --consumer C --provider P [--operation ID]... --out FILE
 contractsentinel diff OLD_SPEC NEW_SPEC [--contracts PATH]... [--broker TARGET --provider NAME] [--format ...]
-contractsentinel broker serve [--db FILE] [--host 127.0.0.1] [--port 9292] [--token T]
+contractsentinel broker serve [--db FILE] [--host 127.0.0.1] [--port 9292] [--token T] [--webhook URL]...
 contractsentinel publish CONTRACT --version V [--branch B] [--broker TARGET]
 contractsentinel publish-spec SPEC --provider P --version V [--branch B] [--broker TARGET]
 contractsentinel record-deployment PACTICIPANT VERSION ENVIRONMENT [--broker TARGET]

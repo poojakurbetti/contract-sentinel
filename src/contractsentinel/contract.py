@@ -465,6 +465,16 @@ def is_contract_file(path: str | Path) -> bool:
         return True
 
 
+class _ContractLoader(yaml.SafeLoader):
+    """YAML without timestamps: an unquoted ``2026-01-15`` stays text, because that is what JSON sends."""
+
+
+_ContractLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 def _parse_document(text: str) -> Any:
     """Parse YAML or JSON. JSON is tried first, so tab-indented JSON works (YAML forbids tabs)."""
     stripped = text.lstrip()
@@ -474,7 +484,7 @@ def _parse_document(text: str) -> Any:
         except json.JSONDecodeError:
             pass
     try:
-        return yaml.safe_load(text)
+        return yaml.load(text, Loader=_ContractLoader)  # a SafeLoader
     except yaml.YAMLError as exc:
         raise ContractError(f"not valid YAML/JSON: {exc}") from exc
 

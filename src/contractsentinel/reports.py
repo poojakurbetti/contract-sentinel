@@ -2,8 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax import saxutils
+
+# Characters XML 1.0 does not allow, even escaped (e.g. ANSI colours in a provider's error page).
+_XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def escape(text: str) -> str:
+    """``text`` for an XML element; characters XML cannot hold become ``\ufffd``."""
+    return saxutils.escape(_XML_ILLEGAL.sub("\ufffd", text))
+
+
+def quoteattr(text: str) -> str:
+    """``text`` as a quoted XML attribute; characters XML cannot hold become ``\ufffd``."""
+    return saxutils.quoteattr(_XML_ILLEGAL.sub("\ufffd", text))
 
 
 @dataclass
@@ -14,6 +28,7 @@ class JUnitCase:
     failure_message: str | None = None  # None = passed
     failure_text: str = ""
     skipped: str | None = None
+    skipped_text: str = ""
 
 
 def junit_xml(suite_name: str, cases: list[JUnitCase]) -> str:
@@ -38,7 +53,7 @@ def junit_xml(suite_name: str, cases: list[JUnitCase]) -> str:
         if case.failure_message is not None:
             lines.append(f"    <failure message={quoteattr(case.failure_message)}>{escape(case.failure_text)}</failure>")
         if case.skipped is not None:
-            lines.append(f"    <skipped message={quoteattr(case.skipped)}/>")
+            lines.append(f"    <skipped message={quoteattr(case.skipped)}>{escape(case.skipped_text)}</skipped>")
         lines.append("  </testcase>")
     lines.append("</testsuite>")
     return "\n".join(lines) + "\n"

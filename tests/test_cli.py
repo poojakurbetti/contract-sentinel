@@ -14,6 +14,7 @@ import yaml
 
 from contractsentinel import cli
 from contractsentinel._server import BackgroundServer
+from contractsentinel.broker import BrokerStore
 from contractsentinel.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +285,13 @@ def test_verify_publish_and_broker_flow(provider_v1: str, tmp_path: Path, capsys
     code, _, err = run(capsys, "verify", "--provider", "product-service", "--broker", db, "--base-url", provider_v1)
     assert code == 0 and "no contracts" in err
 
+    # ... and the reports a CI step asked for are still written
+    junit = tmp_path / "none.xml"
+    code, out, _ = run(capsys, "verify", "--provider", "product-service", "--broker", db, "--base-url", provider_v1,
+                       "--format", "json", "--junit", junit)
+    assert code == 0 and json.loads(out) == {"ok": True, "reports": []}
+    assert ET.parse(junit).getroot().tag == "testsuites"
+
     assert run(capsys, "publish", CONTRACT, "--version", "1.0.0", "--branch", "main", "--broker", db)[0] == 0
     code, out, err = run(
         capsys,
@@ -319,6 +327,90 @@ def test_verify_publish_and_broker_flow(provider_v1: str, tmp_path: Path, capsys
         db,
     )
     assert code == 0 and "published" in err
+
+
+def test_verify_allow_pending(
+    provider_v1: str, provider_v2: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A contract the provider has never passed is reported but does not fail its build, until it passes once."""
+    db, junit = tmp_path / "broker.db", tmp_path / "pending.xml"
+
+    def verify(url: str, version: str, *extra: Any) -> tuple[int, str, str]:
+        return run(
+            capsys, "verify", "--provider", "product-service", "--broker", db, "--base-url", url,
+            "--state-url", f"{url}/_contract/state", "--message-url", f"{url}/_contract/messages",
+            "--provider-version", version, "--publish", *extra,
+        )  # fmt: skip
+
+    def can_deploy(version: str) -> int:
+        return run(capsys, "can-i-deploy", "product-service", version, "--to", "production", "--broker", db)[0]
+
+    assert run(capsys, "publish", CONTRACT, "--version", "1.0.0", "--branch", "main", "--broker", db)[0] == 0
+    assert run(capsys, "record-deployment", "web-shop", "1.0.0", "production", "--broker", db)[0] == 0
+
+    assert verify(provider_v2, "2.0.0")[0] == 1  # opt-in: without the flag nothing changes
+
+    code, out, err = verify(provider_v2, "2.0.1", "--allow-pending", "--junit", junit)
+    assert code == 0 and "pending" in err and "→ failure" in err
+    assert "Result: PENDING" in out and "product-service has never passed it" in out and "$.body.price" in out
+    suite = ET.parse(junit).getroot()
+    assert suite.get("failures") == "0" and suite.get("skipped") == "3"
+    skipped = suite.find("testcase/skipped")
+    assert skipped is not None and "pending contract" in skipped.get("message", "") and "[*].price: required" in (skipped.text or "")
+
+    code, out, _ = verify(provider_v2, "2.0.1", "--allow-pending", "--format", "json")
+    data = json.loads(out)
+    assert code == 0 and data["pending"] is True and data["passed"] is False
+    code, out, _ = verify(provider_v2, "2.0.1", "--allow-pending", "--format", "markdown")
+    assert code == 0 and "🟡" in out and "PENDING" in out and "❌" not in out
+
+    assert can_deploy("2.0.0") == can_deploy("2.0.1") == 1  # exit 0 above never means "safe to deploy"
+
+    code, out, _ = verify(provider_v1, "1.0.0", "--allow-pending")  # the first pass
+    assert code == 0 and "Result: PASS" in out and "This was a pending contract" in out
+    assert can_deploy("1.0.0") == 0 and can_deploy("2.0.1") == 1
+
+    code, out, _ = verify(provider_v2, "2.0.2", "--allow-pending", "--junit", junit)  # from now on failures count
+    assert code == 1 and "Result: FAIL" in out and "pending" not in out
+    assert ET.parse(junit).getroot().get("failures") == "3"
+
+
+def test_allow_pending_does_not_excuse_a_provider_that_is_down(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db, junit = tmp_path / "broker.db", tmp_path / "junit.xml"
+    path = tmp_path / "tiny.yaml"
+    path.write_text(TINY, encoding="utf-8")
+    assert run(capsys, "publish", path, "--version", "1", "--branch", "main", "--broker", db)[0] == 0
+    code, out, _ = run(
+        capsys, "verify", "--provider", "hello-service", "--broker", db, "--base-url", "http://127.0.0.1:9",
+        "--allow-pending", "--junit", junit,
+    )  # fmt: skip
+    assert code == 1 and "Result: FAIL" in out and "could not be reached" in out
+    assert ET.parse(junit).getroot().get("failures") != "0"
+
+
+def test_allow_pending_with_several_contracts(provider_v1: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "broker.db"
+    for consumer in ("a", "b"):
+        path = tmp_path / f"{consumer}.yaml"
+        path.write_text(TINY.replace("tiny-consumer", consumer), encoding="utf-8")
+        assert run(capsys, "publish", path, "--version", "1", "--branch", "main", "--broker", db)[0] == 0
+    args = ("verify", "--provider", "hello-service", "--broker", db, "--base-url", provider_v1, "--format", "json")
+    code, out, _ = run(capsys, *args, "--allow-pending")
+    assert code == 0 and json.loads(out)["ok"] is True
+    with BrokerStore(db) as store:  # b passed once: its failure counts, a's still does not
+        content_hash = next(c.content_hash for c in store.contracts_for_verification("hello-service") if c.consumer == "b")
+        store.record_verification(
+            provider="hello-service", provider_version="0", consumer="b", content_hash=content_hash, success=True
+        )
+    code, out, _ = run(capsys, *args, "--allow-pending")
+    data = json.loads(out)
+    assert code == 1 and data["ok"] is False
+    assert {r["consumer"]: r["pending"] for r in data["reports"]} == {"a": True, "b": False}
+
+
+def test_allow_pending_needs_the_broker(provider_v1: str, capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, err = run(capsys, "verify", CONTRACT, "--base-url", provider_v1, "--allow-pending")
+    assert code == 2 and "--allow-pending needs --provider" in err
 
 
 # -- record -------------------------------------------------------------------

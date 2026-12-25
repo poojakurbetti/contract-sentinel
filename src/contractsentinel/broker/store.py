@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS contracts (
     UNIQUE (consumer, provider, version)
 );
 CREATE INDEX IF NOT EXISTS ix_contracts_provider ON contracts (provider, branch);
+-- Further branches a published version was published from (e.g. main, after a fast-forward merge).
+-- after_id is the newest contracts.id at that moment, so "latest on the branch" can be ordered.
+CREATE TABLE IF NOT EXISTS contract_branches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id INTEGER NOT NULL,
+    branch TEXT NOT NULL,
+    after_id INTEGER NOT NULL,
+    UNIQUE (contract_id, branch)
+);
 CREATE TABLE IF NOT EXISTS verifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     provider TEXT NOT NULL,
@@ -128,6 +137,24 @@ def _short(content_hash: str) -> str:
     return content_hash[:12]
 
 
+def _failure_reason(results: str | None, limit: int = 300) -> str:
+    """One line on why a verification failed, from its stored report. API callers may store any JSON object."""
+    try:
+        items = json.loads(results or "{}").get("results")
+        problems = []
+        for item in items if isinstance(items, list) else []:
+            if item.get("passed") is not True:
+                mismatches = item.get("mismatches") or []
+                found = [item["error"]] if item.get("error") else [f"{m['path']}: {m['message']}" for m in mismatches]
+                problems += [f"{item['interaction_id']}: {text}" for text in found or ["failed"]]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        problems = []
+    if not problems:
+        return "no details were recorded"
+    first = problems[0] if len(problems[0]) <= limit else problems[0][: limit - 1] + "…"
+    return first + (f" (+{len(problems) - 1} more)" if len(problems) > 1 else "")
+
+
 # ---------------------------------------------------------------------------
 # Result types
 # ---------------------------------------------------------------------------
@@ -143,6 +170,7 @@ class ContractToVerify:
     content_hash: str
     contract: Contract
     reasons: list[str] = field(default_factory=list)
+    pending: bool = False  # no version of the provider has ever verified this contract successfully
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -151,6 +179,7 @@ class ContractToVerify:
             "branch": self.branch,
             "content_hash": self.content_hash,
             "reasons": list(self.reasons),
+            "pending": self.pending,
             "contract": self.contract.to_dict(),
         }
 
@@ -163,6 +192,7 @@ class ContractToVerify:
             content_hash=data["content_hash"],
             contract=Contract.from_dict(data["contract"]),
             reasons=list(data.get("reasons") or []),
+            pending=data.get("pending") is True,  # a 0.1 broker does not send it: not pending, so failures count
         )
 
 
@@ -350,7 +380,10 @@ class BrokerStore:
 
     def publish_contract(self, contract: Contract | dict[str, Any], version: str, branch: str | None = None) -> dict[str, Any]:
         """Publish ``contract`` as consumer ``version``. Re-publishing the same content is a no-op
-        (``created: False``); different content under the same version raises :class:`BrokerConflictError`.
+        (``created: False``), except that a new ``branch`` is added to the version's branches;
+        different content under the same version raises :class:`BrokerConflictError`.
+        ``content_changed`` says whether this differs from what the consumer last published for the
+        provider on that branch (or at all, for the first publication on a branch).
         """
         if isinstance(contract, dict):
             try:
@@ -365,7 +398,8 @@ class BrokerStore:
         body = json.dumps(contract.to_dict())
         with self._write() as conn:
             existing = conn.execute(
-                "SELECT content_hash, branch, created_at FROM contracts WHERE consumer = ? AND provider = ? AND version = ?",
+                "SELECT id, content_hash, branch, created_at FROM contracts "
+                "WHERE consumer = ? AND provider = ? AND version = ?",
                 (contract.consumer, contract.provider, version_text),
             ).fetchone()
             if existing is not None:
@@ -375,6 +409,15 @@ class BrokerStore:
                         f"(published hash {_short(existing['content_hash'])}, new hash {_short(content_hash)}). "
                         "Versions are immutable: publish the change under a new version."
                     )
+                changed = False
+                if branch_text and branch_text != existing["branch"]:
+                    previous = self._previous_hash(conn, contract, branch_text)
+                    linked = conn.execute(
+                        "INSERT OR IGNORE INTO contract_branches (contract_id, branch, after_id) "
+                        "SELECT ?, ?, MAX(id) FROM contracts",
+                        (existing["id"], branch_text),
+                    ).rowcount
+                    changed = bool(linked) and previous != content_hash
                 return {
                     "consumer": contract.consumer,
                     "provider": contract.provider,
@@ -382,9 +425,11 @@ class BrokerStore:
                     "branch": existing["branch"],
                     "content_hash": content_hash,
                     "created": False,
+                    "content_changed": changed,
                     "created_at": existing["created_at"],
                 }
             created_at = _now()
+            changed = self._previous_hash(conn, contract, branch_text) != content_hash
             conn.execute(
                 "INSERT INTO contracts (consumer, provider, version, branch, content_hash, body, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -398,8 +443,19 @@ class BrokerStore:
             "branch": branch_text,
             "content_hash": content_hash,
             "created": True,
+            "content_changed": changed,
             "created_at": created_at,
         }
+
+    def _previous_hash(self, conn: sqlite3.Connection, contract: Contract, branch: str | None) -> str | None:
+        """The hash this consumer last published for the provider on ``branch``, or else on any branch."""
+        latest = self._latest_on_branch(conn, contract.provider, branch).get(contract.consumer) if branch else None
+        row = conn.execute(
+            "SELECT content_hash FROM contracts WHERE consumer = ? AND provider = ? AND (id = ? OR ? IS NULL) "
+            "ORDER BY id DESC LIMIT 1",
+            (contract.consumer, contract.provider, latest, latest),
+        ).fetchone()
+        return row["content_hash"] if row else None
 
     def get_contract(self, consumer: str, provider: str, version: str) -> Contract | None:
         """The contract ``consumer`` published for ``provider`` at ``version``, or None."""
@@ -410,10 +466,30 @@ class BrokerStore:
             ).fetchone()
         return Contract.from_dict(json.loads(row["body"])) if row else None
 
+    @staticmethod
+    def _ever_verified(conn: sqlite3.Connection, provider: str | None, consumer: str, content_hash: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM verifications WHERE provider = ? AND consumer = ? AND content_hash = ? AND success = 1 LIMIT 1",
+            (provider, consumer, content_hash),
+        ).fetchone() is not None
+
+    @staticmethod
+    def _latest_on_branch(conn: sqlite3.Connection, provider: str | None, branch: str) -> dict[str, int]:
+        """For each consumer of ``provider``, the id of the contract it published last from ``branch``."""
+        rows = conn.execute(
+            "SELECT consumer, id, id AS position, 0 AS link FROM contracts WHERE provider = ? AND branch = ? "
+            "UNION ALL SELECT c.consumer, c.id, b.after_id, b.id FROM contract_branches b "
+            "JOIN contracts c ON c.id = b.contract_id WHERE c.provider = ? AND b.branch = ? "
+            "ORDER BY position, link",
+            (provider, branch, provider, branch),
+        ).fetchall()
+        return {row["consumer"]: row["id"] for row in rows}  # the last one wins
+
     def contracts_for_verification(self, provider: str, branches: tuple[str, ...] | list[str] = ("main",)) -> list[ContractToVerify]:
         """The latest contract of each consumer on each branch, plus contracts of deployed consumer versions.
 
         Deduplicated by content hash (reasons merged), so unchanged contracts are verified once.
+        ``pending`` marks a contract that no version of the provider has ever verified successfully.
         """
         provider_text = _text("provider", provider)
         if isinstance(branches, str):
@@ -436,14 +512,8 @@ class BrokerStore:
 
         with self._read() as conn:
             for branch in branches:
-                rows = conn.execute(
-                    "SELECT c.* FROM contracts c WHERE c.provider = ? AND c.branch = ? AND c.id = ("
-                    "  SELECT MAX(c2.id) FROM contracts c2"
-                    "  WHERE c2.provider = c.provider AND c2.consumer = c.consumer AND c2.branch = c.branch"
-                    ") ORDER BY c.consumer",
-                    (provider_text, branch),
-                ).fetchall()
-                for row in rows:
+                for _, contract_id in sorted(self._latest_on_branch(conn, provider_text, branch).items()):
+                    row = conn.execute("SELECT * FROM contracts WHERE id = ?", (contract_id,)).fetchone()
                     add(row, f"latest from branch {branch}")
             deployed = conn.execute(
                 "SELECT c.*, d.environment FROM deployments d JOIN contracts c "
@@ -453,6 +523,8 @@ class BrokerStore:
             ).fetchall()
             for row in deployed:
                 add(row, f"deployed in {row['environment']}")
+            for item in found.values():
+                item.pending = not self._ever_verified(conn, provider_text, item.consumer, item.content_hash)
         return list(found.values())
 
     # -- verifications ---------------------------------------------------------
@@ -810,3 +882,79 @@ class BrokerStore:
                 })
         return out
 
+    def deployments(self) -> list[dict[str, Any]]:
+        """What is deployed now: one entry per environment and application."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT environment, pacticipant, version, deployed_at FROM deployments WHERE undeployed_at IS NULL "
+                "ORDER BY environment, pacticipant"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def pairs(self, *, max_rows: int = 10) -> list[dict[str, Any]]:
+        """Every consumer/provider pair with its results, newest contract first (for the HTML page).
+
+        One row per contract content and provider version, with the latest result. What is deployed
+        together in an environment always has a row, even if that provider version never verified it.
+        """
+        with self._read() as conn:
+            live: dict[str, dict[str, list[str]]] = {}  # pacticipant -> version -> environments
+            for d in conn.execute(
+                "SELECT pacticipant, version, environment FROM deployments WHERE undeployed_at IS NULL ORDER BY environment"
+            ).fetchall():
+                live.setdefault(d["pacticipant"], {}).setdefault(d["version"], []).append(d["environment"])
+            names = conn.execute("SELECT DISTINCT consumer, provider FROM contracts ORDER BY consumer, provider").fetchall()
+            return [
+                self._pair(conn, n["consumer"], n["provider"], live.get(n["consumer"], {}), live.get(n["provider"], {}), max_rows)
+                for n in names
+            ]
+
+    @staticmethod
+    def _pair(conn: sqlite3.Connection, consumer: str, provider: str, consumer_live: dict[str, list[str]],
+              provider_live: dict[str, list[str]], max_rows: int) -> dict[str, Any]:
+        versions: dict[str, list[dict[str, Any]]] = {}  # content hash -> consumer versions, newest first
+        for c in conn.execute(
+            "SELECT version, branch, content_hash FROM contracts WHERE consumer = ? AND provider = ? ORDER BY id DESC",
+            (consumer, provider),
+        ).fetchall():
+            versions.setdefault(c["content_hash"], []).append(
+                {"version": c["version"], "branch": c["branch"], "deployed": consumer_live.get(c["version"], [])}
+            )
+        latest: dict[str, dict[str, sqlite3.Row]] = {}  # content hash -> provider version -> latest result
+        passed: set[str] = set()
+        for v in conn.execute(
+            "SELECT id, content_hash, provider_version, success, created_at FROM verifications "
+            "WHERE consumer = ? AND provider = ? ORDER BY id DESC",
+            (consumer, provider),
+        ).fetchall():
+            latest.setdefault(v["content_hash"], {}).setdefault(v["provider_version"], v)
+            if v["success"]:
+                passed.add(v["content_hash"])
+        rows = []
+        for content_hash, published in versions.items():
+            environments = {env for v in published for env in v["deployed"]}
+            together = {pv for pv, envs in provider_live.items() if environments & set(envs)}
+            results = latest.get(content_hash, {})
+            unverified = sorted(together - set(results)) or ([] if results else [None])
+            shown = [v for i, v in enumerate(published) if i < 3 or v["deployed"]]
+            for provider_version in [*unverified, *results]:
+                result = results.get(provider_version) if provider_version else None
+                rows.append({
+                    "content_hash": content_hash,
+                    "consumer_versions": shown,
+                    "more_versions": len(published) - len(shown),
+                    "provider_version": provider_version,
+                    "provider_deployed": provider_live.get(provider_version, []) if provider_version else [],
+                    "success": bool(result["success"]) if result else None,
+                    "verified_at": result["created_at"] if result else None,
+                    "pending": content_hash not in passed,
+                    "together": provider_version in together,
+                    "id": result["id"] if result else None,
+                    "reason": "",
+                })
+        kept = [r for i, r in enumerate(rows) if i < max_rows or r["together"]]
+        for row in kept:
+            if row["success"] is False:
+                stored = conn.execute("SELECT results FROM verifications WHERE id = ?", (row["id"],)).fetchone()
+                row["reason"] = _failure_reason(stored["results"])
+        return {"consumer": consumer, "provider": provider, "rows": kept, "hidden": len(rows) - len(kept)}
