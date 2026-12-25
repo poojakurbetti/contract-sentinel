@@ -106,6 +106,11 @@ Verify a single contract file with `contractsentinel verify CONTRACT --base-url 
 
 ### Tips for providers
 
+- **New consumer contracts:** add `--allow-pending` so that a contract this provider has never
+  passed is reported without failing the build. Record deployments too: the contract versions
+  that are deployed are always verified, so a changed contract cannot hide a break in the old one.
+- **Verify when a contract changes:** `broker serve --webhook URL` calls your CI or a small relay
+  when a consumer publishes changed content (see the [README](../README.md#the-broker-pending-contracts-web-page-and-webhooks)).
 - **Authentication:** `--header 'Authorization: Bearer test-token'` is added to every
   request. Reports redact sensitive headers.
 - **Strictness:** `--strict` fails on response fields the contract doesn't list. Use it
@@ -132,7 +137,7 @@ contractsentinel diff openapi.base.yaml openapi.yaml --contracts contracts/
 contracts:
   image: python:3.12-slim
   script:
-    - pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"
+    - pip install contract-sentinel
     - contractsentinel verify --provider product-service --base-url "$BASE_URL" --state-url "$BASE_URL/_contract/state"
       --provider-version "$CI_COMMIT_SHA" --branch "$CI_COMMIT_REF_NAME" --publish --junit reports/contracts.xml
   artifacts:

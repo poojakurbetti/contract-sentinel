@@ -156,8 +156,9 @@ It tracks contracts by consumer version and branch, verification results keyed b
 hash, deployments per environment, and published OpenAPI documents. `can-i-deploy` works
 the same way for consumers and providers.
 
-**Trade-off.** ContractSentinel's broker has a minimal HTML page, not a full web UI. It has
-no webhooks, teams, SSO or audit features. PactFlow and the Pact Broker are ahead here.
+**Trade-off.** ContractSentinel's broker has one read-only HTML page, not a full web UI. Webhooks
+are a fixed JSON format for two events, set when the broker starts. There are no teams, SSO or
+audit features. PactFlow and the Pact Broker are ahead here.
 
 ## 7. Switching cost and lock-in
 
@@ -197,5 +198,6 @@ Being fair means listing these too:
   agree with the consumer's code.
 - No gRPC, Protobuf, GraphQL-specific matching or AsyncAPI documents. GraphQL over HTTP
   POST works as JSON. Pact has a plugin framework for other protocols.
-- No pending or work-in-progress contracts, webhooks or broker web UI.
+- No work-in-progress contracts, and no broker web UI beyond one read-only page. Pending
+  contracts are opt-in and counted per provider, not per provider branch.
 - A young project, without years of production use or a large community.
