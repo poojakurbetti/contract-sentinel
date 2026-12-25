@@ -137,6 +137,24 @@ def _short(content_hash: str) -> str:
     return content_hash[:12]
 
 
+def _failure_reason(results: str | None, limit: int = 300) -> str:
+    """One line on why a verification failed, from its stored report. API callers may store any JSON object."""
+    try:
+        items = json.loads(results or "{}").get("results")
+        problems = []
+        for item in items if isinstance(items, list) else []:
+            if item.get("passed") is not True:
+                mismatches = item.get("mismatches") or []
+                found = [item["error"]] if item.get("error") else [f"{m['path']}: {m['message']}" for m in mismatches]
+                problems += [f"{item['interaction_id']}: {text}" for text in found or ["failed"]]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        problems = []
+    if not problems:
+        return "no details were recorded"
+    first = problems[0] if len(problems[0]) <= limit else problems[0][: limit - 1] + "…"
+    return first + (f" (+{len(problems) - 1} more)" if len(problems) > 1 else "")
+
+
 # ---------------------------------------------------------------------------
 # Result types
 # ---------------------------------------------------------------------------
@@ -846,3 +864,79 @@ class BrokerStore:
                 })
         return out
 
+    def deployments(self) -> list[dict[str, Any]]:
+        """What is deployed now: one entry per environment and application."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT environment, pacticipant, version, deployed_at FROM deployments WHERE undeployed_at IS NULL "
+                "ORDER BY environment, pacticipant"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def pairs(self, *, max_rows: int = 10) -> list[dict[str, Any]]:
+        """Every consumer/provider pair with its results, newest contract first (for the HTML page).
+
+        One row per contract content and provider version, with the latest result. What is deployed
+        together in an environment always has a row, even if that provider version never verified it.
+        """
+        with self._read() as conn:
+            live: dict[str, dict[str, list[str]]] = {}  # pacticipant -> version -> environments
+            for d in conn.execute(
+                "SELECT pacticipant, version, environment FROM deployments WHERE undeployed_at IS NULL ORDER BY environment"
+            ).fetchall():
+                live.setdefault(d["pacticipant"], {}).setdefault(d["version"], []).append(d["environment"])
+            names = conn.execute("SELECT DISTINCT consumer, provider FROM contracts ORDER BY consumer, provider").fetchall()
+            return [
+                self._pair(conn, n["consumer"], n["provider"], live.get(n["consumer"], {}), live.get(n["provider"], {}), max_rows)
+                for n in names
+            ]
+
+    @staticmethod
+    def _pair(conn: sqlite3.Connection, consumer: str, provider: str, consumer_live: dict[str, list[str]],
+              provider_live: dict[str, list[str]], max_rows: int) -> dict[str, Any]:
+        versions: dict[str, list[dict[str, Any]]] = {}  # content hash -> consumer versions, newest first
+        for c in conn.execute(
+            "SELECT version, branch, content_hash FROM contracts WHERE consumer = ? AND provider = ? ORDER BY id DESC",
+            (consumer, provider),
+        ).fetchall():
+            versions.setdefault(c["content_hash"], []).append(
+                {"version": c["version"], "branch": c["branch"], "deployed": consumer_live.get(c["version"], [])}
+            )
+        latest: dict[str, dict[str, sqlite3.Row]] = {}  # content hash -> provider version -> latest result
+        passed: set[str] = set()
+        for v in conn.execute(
+            "SELECT id, content_hash, provider_version, success, created_at FROM verifications "
+            "WHERE consumer = ? AND provider = ? ORDER BY id DESC",
+            (consumer, provider),
+        ).fetchall():
+            latest.setdefault(v["content_hash"], {}).setdefault(v["provider_version"], v)
+            if v["success"]:
+                passed.add(v["content_hash"])
+        rows = []
+        for content_hash, published in versions.items():
+            environments = {env for v in published for env in v["deployed"]}
+            together = {pv for pv, envs in provider_live.items() if environments & set(envs)}
+            results = latest.get(content_hash, {})
+            unverified = sorted(together - set(results)) or ([] if results else [None])
+            shown = [v for i, v in enumerate(published) if i < 3 or v["deployed"]]
+            for provider_version in [*unverified, *results]:
+                result = results.get(provider_version) if provider_version else None
+                rows.append({
+                    "content_hash": content_hash,
+                    "consumer_versions": shown,
+                    "more_versions": len(published) - len(shown),
+                    "provider_version": provider_version,
+                    "provider_deployed": provider_live.get(provider_version, []) if provider_version else [],
+                    "success": bool(result["success"]) if result else None,
+                    "verified_at": result["created_at"] if result else None,
+                    "pending": content_hash not in passed,
+                    "together": provider_version in together,
+                    "id": result["id"] if result else None,
+                    "reason": "",
+                })
+        kept = [r for i, r in enumerate(rows) if i < max_rows or r["together"]]
+        for row in kept:
+            if row["success"] is False:
+                stored = conn.execute("SELECT results FROM verifications WHERE id = ?", (row["id"],)).fetchone()
+                row["reason"] = _failure_reason(stored["results"])
+        return {"consumer": consumer, "provider": provider, "rows": kept, "hidden": len(rows) - len(kept)}

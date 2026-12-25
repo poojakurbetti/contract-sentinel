@@ -1,6 +1,6 @@
 """The broker's REST API (Starlette), on top of :class:`~contractsentinel.broker.store.BrokerStore`.
 
-Every response is JSON (except the small HTML overview at ``/``). Invalid input is a 400
+Every response is JSON (except the read-only HTML page at ``/``). Invalid input is a 400
 naming the field, a version conflict a 409, a missing resource or unknown route a 404,
 and an unexpected failure a 500 with no traceback. With a token, every endpoint except
 ``GET /health`` needs ``Authorization: Bearer <token>``.
@@ -9,7 +9,6 @@ and an unexpected failure a 500 with no traceback. With a token, every endpoint 
 from __future__ import annotations
 
 import hmac
-import html
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -26,6 +25,7 @@ from starlette.routing import Route
 
 from .. import __version__
 from ..contract import Contract, ContractError
+from .page import HEADERS, render_page
 from .store import BrokerConflictError, BrokerError, BrokerInputError, BrokerStore
 
 __all__ = ["create_broker_app"]
@@ -134,8 +134,9 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
 
     async def overview(request: Request) -> Response:
         pacticipants = await run_in_threadpool(store.pacticipants)
-        matrix = await run_in_threadpool(store.matrix)
-        return HTMLResponse(_overview_html(pacticipants, matrix))
+        pairs = await run_in_threadpool(store.pairs)
+        deployments = await run_in_threadpool(store.deployments)
+        return HTMLResponse(render_page(pacticipants, pairs, deployments), headers=HEADERS)
 
     async def publish_contract(request: Request) -> Response:
         data = await _json_body(request)
@@ -269,35 +270,3 @@ def create_broker_app(store: BrokerStore, token: str | None = None) -> Starlette
     app = Starlette(routes=routes, exception_handlers={HTTPException: http_error, Exception: server_error})
     app.state.store = store
     return app
-
-
-def _overview_html(pacticipants: list[dict[str, Any]], matrix: list[dict[str, Any]]) -> str:
-    esc = html.escape
-
-    def cell(value: Any) -> str:
-        return f"<td>{esc('' if value is None else str(value))}</td>"
-
-    rows_p = "".join(
-        "<tr>" + cell(p["name"]) + cell(", ".join(p["roles"])) + cell(p["latest_version"])
-        + cell(", ".join(f"{env}: {v}" for env, v in p["deployed"].items())) + "</tr>"
-        for p in pacticipants
-    )
-    rows_m = "".join(
-        "<tr>" + cell(m["consumer"]) + cell(m["consumer_version"]) + cell(m["provider"])
-        + cell(m["provider_version"] or "not verified")
-        + cell({True: "✅ verified", False: "❌ failed", None: "—"}[m["success"]])
-        + cell(m["content_hash"][:12]) + "</tr>"
-        for m in matrix[-200:]
-    )
-    return (
-        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>ContractSentinel broker</title>"
-        "<style>body{font-family:system-ui,sans-serif;margin:2rem;color:#222}table{border-collapse:collapse;"
-        "margin-bottom:2rem}td,th{border:1px solid #ccc;padding:.3rem .6rem;text-align:left}th{background:#f3f3f3}"
-        "</style></head><body>"
-        f"<h1>ContractSentinel broker</h1><p>version {esc(__version__)}</p>"
-        "<h2>Pacticipants</h2><table><tr><th>Name</th><th>Roles</th><th>Latest version</th><th>Deployed</th></tr>"
-        f"{rows_p or '<tr><td colspan=4>nothing published yet</td></tr>'}</table>"
-        "<h2>Matrix</h2><table><tr><th>Consumer</th><th>Version</th><th>Provider</th><th>Provider version</th>"
-        "<th>Result</th><th>Contract</th></tr>"
-        f"{rows_m or '<tr><td colspan=6>no contracts yet</td></tr>'}</table></body></html>"
-    )
