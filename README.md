@@ -44,8 +44,7 @@ contractsentinel doctor                # checks Python, dependencies and (option
 ```
 
 This installs the latest release from [PyPI](https://pypi.org/project/contract-sentinel/).
-Pending contracts, webhooks and the detailed broker page are newer than release 0.1.0. Until
-the next release, get them straight from GitHub:
+For changes that are not released yet, install straight from GitHub:
 
 ```bash
 pip install "git+https://github.com/poojakurbetti/contract-sentinel.git"
@@ -211,7 +210,7 @@ it does goes through the CLI and plain HTTP.
     verify contracts/web-shop.yaml --base-url http://localhost:8080 --state-url http://localhost:8080/_contract/state
   ```
 
-  Pin a version in CI (`ghcr.io/poojakurbetti/contract-sentinel:0.1.0`), or build it
+  Pin a version in CI (`ghcr.io/poojakurbetti/contract-sentinel:0.2.0`), or build it
   yourself with `docker build -t contractsentinel .`.
 
 - **Consumer tests in any language** run against the HTTP mock:

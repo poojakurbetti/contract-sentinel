@@ -24,7 +24,7 @@ It aims to fix the main problems with Pact and PactFlow (see `docs/pactflow-gaps
 | G10 | AI assistants need access | An MCP server exposing lint, verify, OpenAPI check, diff, generate, can-i-deploy and Pact import/export | `mcp_server` |
 | G11 | Contracts drift from consumer code | The mock server reports **unused interactions** and **unmatched calls**, so consumer tests fail when the contract and the code disagree | `mock_server` |
 
-Non-goals for v0.1: a GUI, gRPC/protobuf, GraphQL-specific matching (GraphQL over HTTP POST works as JSON), and AsyncAPI documents.
+Non-goals for now: a GUI, gRPC/protobuf, GraphQL-specific matching (GraphQL over HTTP POST works as JSON), and AsyncAPI documents.
 
 ## 2. Component map
 

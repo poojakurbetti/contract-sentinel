@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "contract-sentinel"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source contract testing kit: language-agnostic YAML contracts, mock server, provider verification, OpenAPI compatibility/drift/diff, a self-hosted broker with can-i-deploy, Pact import/export, and an MCP server for AI assistants."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -5,7 +5,7 @@ The most used entry points, importable straight from the package::
     from contractsentinel import Contract, MockServer, ProviderVerifier, open_broker
 """
 
-__version__ = "0.1.0"  # defined first: submodules (cli, mcp_server, broker) read it at import time
+__version__ = "0.2.0"  # defined first: submodules (cli, mcp_server, broker) read it at import time
 
 from .broker import BrokerStore, RemoteBroker, open_broker
 from .contract import Contract, ContractError, lint_file, lint_text, load_contracts
