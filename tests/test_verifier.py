@@ -665,3 +665,12 @@ def test_contract_verifies_against_its_own_mock():
         report = ProviderVerifier(mock.url).verify(c)
         assert report.passed, report.to_text()
         mock.assert_all_used()
+
+
+def test_pending_changes_ok_but_never_passed():
+    failed = InteractionResult("a", "a", "http", passed=False, error="boom")
+    report = VerificationReport("web", "shop", "1", "h" * 64, [failed], "", "", pending=True)
+    assert report.ok and not report.passed and report.outcome == "PENDING"
+    assert VerificationReport.from_dict(report.to_dict()) == report
+    report.pending = False
+    assert not report.ok and report.outcome == "FAIL" and report.pending_note == ""

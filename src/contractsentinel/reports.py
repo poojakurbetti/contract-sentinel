@@ -28,6 +28,7 @@ class JUnitCase:
     failure_message: str | None = None  # None = passed
     failure_text: str = ""
     skipped: str | None = None
+    skipped_text: str = ""
 
 
 def junit_xml(suite_name: str, cases: list[JUnitCase]) -> str:
@@ -52,7 +53,7 @@ def junit_xml(suite_name: str, cases: list[JUnitCase]) -> str:
         if case.failure_message is not None:
             lines.append(f"    <failure message={quoteattr(case.failure_message)}>{escape(case.failure_text)}</failure>")
         if case.skipped is not None:
-            lines.append(f"    <skipped message={quoteattr(case.skipped)}/>")
+            lines.append(f"    <skipped message={quoteattr(case.skipped)}>{escape(case.skipped_text)}</skipped>")
         lines.append("  </testcase>")
     lines.append("</testsuite>")
     return "\n".join(lines) + "\n"

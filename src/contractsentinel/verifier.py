@@ -176,7 +176,11 @@ def _now() -> str:
 
 @dataclass
 class VerificationReport:
-    """All results of verifying one contract against one provider."""
+    """All results of verifying one contract against one provider.
+
+    ``pending`` is set by the caller when the provider has never verified this contract
+    successfully and asked for that not to fail its build. It changes ``ok``, never ``passed``.
+    """
 
     consumer: str
     provider: str
@@ -185,10 +189,33 @@ class VerificationReport:
     results: list[InteractionResult]
     started_at: str
     finished_at: str
+    pending: bool = False
 
     @property
     def passed(self) -> bool:
         return all(r.passed for r in self.results)
+
+    @property
+    def ok(self) -> bool:
+        """Whether the provider's build may go on: it passed, or the contract is pending."""
+        return self.passed or self.pending
+
+    @property
+    def outcome(self) -> str:
+        """``PASS``, ``FAIL``, or ``PENDING`` for a failure that does not fail the build."""
+        return "PENDING" if self.pending and not self.passed else status_word(self.passed)
+
+    @property
+    def pending_note(self) -> str:
+        """One sentence on what "pending" means for this result; empty when it is not pending."""
+        if not self.pending:
+            return ""
+        if self.passed:
+            return "This was a pending contract. Once this result is published, a later failure fails the build."
+        return (
+            f"This contract is pending: {self.provider} has never passed it, so this failure does not fail the build. "
+            "can-i-deploy still treats it as not verified."
+        )
 
     @property
     def failures(self) -> list[InteractionResult]:
@@ -205,6 +232,7 @@ class VerificationReport:
             "provider_version": self.provider_version,
             "content_hash": self.content_hash,
             "passed": self.passed,
+            "pending": self.pending,
             "summary": self.summary(),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -221,6 +249,7 @@ class VerificationReport:
             results=[InteractionResult.from_dict(r) for r in data.get("results") or []],
             started_at=str(data.get("started_at", "")),
             finished_at=str(data.get("finished_at", "")),
+            pending=data.get("pending") is True,
         )
 
     def to_text(self) -> str:
@@ -235,19 +264,22 @@ class VerificationReport:
             lines.append(f"  {r.status:<5} {label}{kind}  ({r.duration_ms:.0f} ms)")
             lines.extend("        " + line for line in r.problem_lines())
         lines.append(f"{s['total']} checked: {s['passed']} passed, {s['failed']} failed")
-        lines.append(f"Result: {status_word(self.passed)}")
+        lines.append(f"Result: {self.outcome}")
+        if self.pending:
+            lines.append(self.pending_note)
         return "\n".join(lines)
 
     def to_markdown(self) -> str:
         s = self.summary()
-        icon = "✅" if self.passed else "❌"
+        icon = {"PASS": "✅", "PENDING": "🟡"}.get(self.outcome, "❌")
         version = f"`{self.provider_version}`" if self.provider_version else "unknown"
         lines = [
-            f"## {icon} Contract verification: {self.consumer} → {self.provider}: {status_word(self.passed)}",
+            f"## {icon} Contract verification: {self.consumer} → {self.provider}: {self.outcome}",
             "",
             f"Provider version: {version} · contract `{self.content_hash[:12]}` · "
             f"{s['total']} checked, {s['passed']} passed, {s['failed']} failed",
             "",
+            *([f"> {self.pending_note}", ""] if self.pending else []),
             "| Result | Interaction | Kind | Time |",
             "|---|---|---|---|",
         ]
@@ -277,15 +309,13 @@ class VerificationReport:
             failure = None
             if not r.passed:
                 failure = r.error or (str(r.mismatches[0]) if r.mismatches else "failed")
-            cases.append(
-                JUnitCase(
-                    name=r.interaction_id,
-                    classname=classname,
-                    time_s=r.duration_ms / 1000.0,
-                    failure_message=failure,
-                    failure_text="\n".join(r.problem_lines()),
-                )
-            )
+            details = "\n".join(r.problem_lines())
+            case = JUnitCase(name=r.interaction_id, classname=classname, time_s=r.duration_ms / 1000.0)
+            if failure is not None and self.pending:  # CI fails on <failure>, so a pending one is <skipped>
+                case.skipped, case.skipped_text = f"pending contract, not failing the build: {failure}", details
+            else:
+                case.failure_message, case.failure_text = failure, details
+            cases.append(case)
         return junit_xml(f"contract {self.consumer} -> {self.provider}", cases)
 
 

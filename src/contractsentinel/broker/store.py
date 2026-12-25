@@ -152,6 +152,7 @@ class ContractToVerify:
     content_hash: str
     contract: Contract
     reasons: list[str] = field(default_factory=list)
+    pending: bool = False  # no version of the provider has ever verified this contract successfully
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -160,6 +161,7 @@ class ContractToVerify:
             "branch": self.branch,
             "content_hash": self.content_hash,
             "reasons": list(self.reasons),
+            "pending": self.pending,
             "contract": self.contract.to_dict(),
         }
 
@@ -172,6 +174,7 @@ class ContractToVerify:
             content_hash=data["content_hash"],
             contract=Contract.from_dict(data["contract"]),
             reasons=list(data.get("reasons") or []),
+            pending=data.get("pending") is True,  # a 0.1 broker does not send it: not pending, so failures count
         )
 
 
@@ -428,6 +431,13 @@ class BrokerStore:
         return Contract.from_dict(json.loads(row["body"])) if row else None
 
     @staticmethod
+    def _ever_verified(conn: sqlite3.Connection, provider: str | None, consumer: str, content_hash: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM verifications WHERE provider = ? AND consumer = ? AND content_hash = ? AND success = 1 LIMIT 1",
+            (provider, consumer, content_hash),
+        ).fetchone() is not None
+
+    @staticmethod
     def _latest_on_branch(conn: sqlite3.Connection, provider: str | None, branch: str) -> dict[str, int]:
         """For each consumer of ``provider``, the id of the contract it published last from ``branch``."""
         rows = conn.execute(
@@ -443,6 +453,7 @@ class BrokerStore:
         """The latest contract of each consumer on each branch, plus contracts of deployed consumer versions.
 
         Deduplicated by content hash (reasons merged), so unchanged contracts are verified once.
+        ``pending`` marks a contract that no version of the provider has ever verified successfully.
         """
         provider_text = _text("provider", provider)
         if isinstance(branches, str):
@@ -476,6 +487,8 @@ class BrokerStore:
             ).fetchall()
             for row in deployed:
                 add(row, f"deployed in {row['environment']}")
+            for item in found.values():
+                item.pending = not self._ever_verified(conn, provider_text, item.consumer, item.content_hash)
         return list(found.values())
 
     # -- verifications ---------------------------------------------------------

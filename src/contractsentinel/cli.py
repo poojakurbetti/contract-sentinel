@@ -121,7 +121,7 @@ def _close_brokers() -> None:
 
 
 def _report_ok(report: Any) -> bool:
-    for name in ("passed", "compatible", "ok"):
+    for name in ("ok", "passed", "compatible"):
         value = getattr(report, name, None)
         if isinstance(value, bool):
             return value
@@ -277,16 +277,20 @@ def cmd_verify(args: argparse.Namespace) -> int:
     headers = _parse_headers(args.header)
     if args.publish and not args.provider_version:
         raise CLIError("--publish needs --provider-version (and usually --branch)")
+    if args.allow_pending and (args.contract or not args.provider):
+        raise CLIError("--allow-pending needs --provider NAME (with --broker TARGET): the broker knows what is pending")
     broker = None
-    targets: list[tuple[Any, str]] = []  # (contract, content hash)
+    targets: list[tuple[Any, str, bool]] = []  # (contract, content hash, pending)
     if args.contract:
-        targets = [(c, c.content_hash()) for c in _load_contracts([args.contract])]
+        targets = [(c, c.content_hash(), False) for c in _load_contracts([args.contract])]
     elif args.provider:
         broker = _open_broker(args.broker, args.token)
         branches = tuple(args.consumer_branch or ["main"])
         for item in broker.contracts_for_verification(args.provider, branches):
-            _err(f"verifying {item.consumer} {item.version} ({'; '.join(item.reasons)})")
-            targets.append((item.contract, item.content_hash))
+            pending = args.allow_pending and item.pending
+            reasons = [*item.reasons, *(["pending"] if pending else [])]
+            _err(f"verifying {item.consumer} {item.version} ({'; '.join(reasons)})")
+            targets.append((item.contract, item.content_hash, pending))
         if not targets:
             _err(f"warning: the broker has no contracts for provider {args.provider!r} on {', '.join(branches)}")
             if args.format == "json":  # scripts and CI steps still get the output they asked for
@@ -307,14 +311,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
         provider_version=args.provider_version,
     )
     reports = []
-    for contract, _ in targets:
+    for contract, _, pending in targets:
         for problem in verifier.preflight(contract):
             _err(f"preflight: {problem}")
-        reports.append(verifier.verify(contract))
+        report = verifier.verify(contract)
+        report.pending = pending
+        reports.append(report)
 
     if args.publish:
         broker = broker or _open_broker(args.broker, args.token)
-        for (contract, content_hash), report in zip(targets, reports, strict=True):
+        for (contract, content_hash, _), report in zip(targets, reports, strict=True):
             broker.record_verification(
                 provider=contract.provider,
                 provider_version=args.provider_version,
@@ -330,7 +336,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
     _emit(reports, args.format)
     if args.junit:
         _write_junit(args.junit, reports)
-    return EXIT_OK if all(r.passed for r in reports) else EXIT_FAILED
+    if any(r.pending and r.passed for r in reports) and not args.publish:
+        _err("note: a pending contract passed, but stays pending until a passing result is recorded with --publish")
+    return EXIT_OK if all(r.ok for r in reports) else EXIT_FAILED
 
 
 def cmd_record(args: argparse.Namespace) -> int:
@@ -830,6 +838,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=10.0, help="seconds per request (default 10)")
     p.add_argument("--provider", help="fetch the contracts to verify for this provider from the broker")
     p.add_argument("--consumer-branch", action="append", metavar="B", help="consumer branch to verify (default main)")
+    p.add_argument(
+        "--allow-pending",
+        action="store_true",
+        help="with --provider: report failures of contracts this provider has never passed, without failing (exit 0)",
+    )
     p.add_argument("--provider-version", metavar="V")
     p.add_argument("--branch", metavar="B", help="provider branch, recorded with --publish")
     p.add_argument("--publish", action="store_true", help="record the results in the broker")

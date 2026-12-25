@@ -186,6 +186,33 @@ def test_contracts_for_verification_branches_deployments_and_dedupe(store: Broke
     assert round_trip == web
 
 
+def test_a_contract_is_pending_until_the_provider_has_passed_it_once(store: BrokerStore) -> None:
+    def pending(provider: str = "shop") -> dict[str, bool]:
+        return {c.version: c.pending for c in store.contracts_for_verification(provider, ("main", "next"))}
+
+    contract, changed = make_contract(), make_contract(field="title")
+    store.publish_contract(contract, "1", "main")
+    assert pending() == {"1": True}
+    verify(store, contract, "10", success=False)
+    assert pending() == {"1": True}  # a failure is not a first pass
+    verify(store, contract, "11")
+    verify(store, contract, "12", success=False)
+    assert pending() == {"1": False}  # passed once: later failures count
+    store.publish_contract(changed, "2", "next")
+    assert pending() == {"1": False, "2": True}  # changed content starts again
+    # another consumer or provider passing something never clears it
+    store.record_verification(provider="other", provider_version="1", consumer="web",
+                              content_hash=changed.content_hash(), success=True)
+    store.record_verification(provider="shop", provider_version="1", consumer="mobile",
+                              content_hash=changed.content_hash(), success=True)
+    assert pending() == {"1": False, "2": True}
+    # an answer from a 0.1 broker has no "pending": treated as not pending, so failures still fail
+    old_answer = store.contracts_for_verification("shop", "next")[0].to_dict()
+    assert ContractToVerify.from_dict(old_answer).pending is True
+    del old_answer["pending"]
+    assert ContractToVerify.from_dict(old_answer).pending is False
+
+
 @pytest.mark.parametrize("first_branch", ["feature-x", None])
 def test_a_version_republished_on_another_branch_is_verified_there(store: BrokerStore, first_branch: str | None) -> None:
     """A fast-forward merge publishes the same commit SHA again, now from main."""
@@ -211,6 +238,7 @@ def test_a_database_made_by_0_1_0_keeps_working(tmp_path: Path) -> None:
     with BrokerStore(path) as store:
         assert [(c.consumer, c.version) for c in store.contracts_for_verification("shop")] == [
             ("mobile", "5.0.0"), ("web", "1.0.0")]
+        assert [c.pending for c in store.contracts_for_verification("shop")] == [True, False]
         assert store.can_i_deploy("web", "1.0.0", "prod").ok
         assert not store.can_i_deploy("shop", "11", "prod").ok
         store.publish_contract(make_contract(field="title"), "2.0.0", "main")
