@@ -107,7 +107,7 @@ Verify a single contract file with `contractsentinel verify CONTRACT --base-url 
 ### Tips for providers
 
 - **New consumer contracts:** add `--allow-pending` so that a contract this provider has never
-  passed is reported without failing the build. Record deployments too: the contract versions
+  passed is reported without failing the build. A provider that is not running still fails it. Record deployments too: the contract versions
   that are deployed are always verified, so a changed contract cannot hide a break in the old one.
 - **Verify when a contract changes:** `broker serve --webhook URL` calls your CI or a small relay
   when a consumer publishes changed content (see the [README](../README.md#the-broker-pending-contracts-web-page-and-webhooks)).

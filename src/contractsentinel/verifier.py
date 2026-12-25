@@ -55,6 +55,9 @@ _RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout)  # the request never rea
 # ---------------------------------------------------------------------------
 
 
+NOT_REACHABLE = "provider not reachable"
+
+
 @dataclass
 class InteractionResult:
     """The outcome of verifying one HTTP interaction or message.
@@ -197,13 +200,19 @@ class VerificationReport:
 
     @property
     def ok(self) -> bool:
-        """Whether the provider's build may go on: it passed, or the contract is pending."""
-        return self.passed or self.pending
+        """Whether the provider's build may go on: it passed, or its failure is excused."""
+        return self.passed or self.excused
+
+    @property
+    def excused(self) -> bool:
+        """A pending contract's failure is excused, unless the provider was not running: then nothing was checked."""
+        unreachable = any((r.error or "").startswith(NOT_REACHABLE) for r in self.results)
+        return self.pending and not self.passed and not unreachable
 
     @property
     def outcome(self) -> str:
         """``PASS``, ``FAIL``, or ``PENDING`` for a failure that does not fail the build."""
-        return "PENDING" if self.pending and not self.passed else status_word(self.passed)
+        return "PENDING" if self.excused else status_word(self.passed)
 
     @property
     def pending_note(self) -> str:
@@ -212,6 +221,8 @@ class VerificationReport:
             return ""
         if self.passed:
             return "This was a pending contract. Once this result is published, a later failure fails the build."
+        if not self.excused:
+            return "This contract is pending, but the provider could not be reached, so nothing was checked and the build fails."
         return (
             f"This contract is pending: {self.provider} has never passed it, so this failure does not fail the build. "
             "can-i-deploy still treats it as not verified."
@@ -311,7 +322,7 @@ class VerificationReport:
                 failure = r.error or (str(r.mismatches[0]) if r.mismatches else "failed")
             details = "\n".join(r.problem_lines())
             case = JUnitCase(name=r.interaction_id, classname=classname, time_s=r.duration_ms / 1000.0)
-            if failure is not None and self.pending:  # CI fails on <failure>, so a pending one is <skipped>
+            if failure is not None and self.excused:  # CI fails on <failure>, so a pending one is <skipped>
                 case.skipped, case.skipped_text = f"pending contract, not failing the build: {failure}", details
             else:
                 case.failure_message, case.failure_text = failure, details
@@ -597,14 +608,14 @@ class ProviderVerifier:
             response = self._send(client, result, method, url, params=params, headers=headers, content=content)
         except httpx.ConnectTimeout as exc:
             raise _StepError(
-                f"provider not reachable at {self.base_url} (connection timed out after {self.timeout}s"
+                f"{NOT_REACHABLE} at {self.base_url} (connection timed out after {self.timeout}s"
                 f"{self._attempts(exc)})"
             ) from exc
         except httpx.TimeoutException as exc:
             raise _StepError(f"provider did not respond within {self.timeout}s ({method} {url})") from exc
         except httpx.ConnectError as exc:
             raise _StepError(
-                f"provider not reachable at {self.base_url} ({str(exc) or type(exc).__name__}{self._attempts(exc)})"
+                f"{NOT_REACHABLE} at {self.base_url} ({str(exc) or type(exc).__name__}{self._attempts(exc)})"
             ) from exc
         except httpx.HTTPError as exc:
             raise _StepError(f"request {method} {url} failed: {type(exc).__name__}: {exc}") from exc

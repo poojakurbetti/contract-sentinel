@@ -375,6 +375,19 @@ def test_verify_allow_pending(
     assert ET.parse(junit).getroot().get("failures") == "3"
 
 
+def test_allow_pending_does_not_excuse_a_provider_that_is_down(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db, junit = tmp_path / "broker.db", tmp_path / "junit.xml"
+    path = tmp_path / "tiny.yaml"
+    path.write_text(TINY, encoding="utf-8")
+    assert run(capsys, "publish", path, "--version", "1", "--branch", "main", "--broker", db)[0] == 0
+    code, out, _ = run(
+        capsys, "verify", "--provider", "hello-service", "--broker", db, "--base-url", "http://127.0.0.1:9",
+        "--allow-pending", "--junit", junit,
+    )  # fmt: skip
+    assert code == 1 and "Result: FAIL" in out and "could not be reached" in out
+    assert ET.parse(junit).getroot().get("failures") != "0"
+
+
 def test_allow_pending_with_several_contracts(provider_v1: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db = tmp_path / "broker.db"
     for consumer in ("a", "b"):
